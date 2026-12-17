@@ -1,0 +1,314 @@
+# 本地 HTTP API
+
+## 1. 适用范围
+
+本文件规定本地服务对 CLI、Web 和其他本机客户端暴露的 HTTP/SSE 合同。
+
+版本：`v1`。路径前缀 `/v1`。
+
+- 服务只监听 `127.0.0.1` 的随机端口。
+- 端口和 token 写入 `<home>/run/service.json`。`<home>/run/service.lock` 记录当前实例的 `pid` 与 `token`，用于实例记录和清理所有权校验。单实例准入由操作系统级命名管道（Windows）或抽象 Unix socket（Linux）保证。
+- 除 `GET /health` 外，所有请求都要求 `Authorization: Bearer <token>`。
+- 不返回 CORS 头。
+- JSON 请求体上限为 1 MiB。附件上传上限为 32 MiB。超过上限返回 `413 payload_too_large`。
+
+## 2. 发现文件
+
+`<home>/run/service.json`：
+
+```json
+{
+  "version": "0.1.0",
+  "protocol": 1,
+  "pid": 1234,
+  "port": 54321,
+  "token": "hex",
+  "home": "D:\\Users\\user\\.hips",
+  "startedAt": "2026-12-17T03:00:00.000Z"
+}
+```
+
+该文件由 `service-instance.ts` 原子写入。进程退出时删除。客户端读到文件后必须调用 `GET /health` 和 `GET /v1/info` 验证服务身份。
+
+## 3. 错误格式
+
+```json
+{
+  "error": {
+    "code": "not_found",
+    "message": "session not found: s_xxx",
+    "retryable": false
+  }
+}
+```
+
+| HTTP | code | 含义 |
+| --- | --- | --- |
+| 400 | `invalid_request` | 路径、查询参数、请求体或领域输入不合法 |
+| 401 | `unauthorized` | token 缺失或错误 |
+| 404 | `not_found` | 会话或路由不存在 |
+| 405 | `method_not_allowed` | 路由存在但方法不支持 |
+| 409 | `busy` | 会话或 Host 有在途 Turn，当前操作被拒绝 |
+| 409 | `idempotency_conflict` | 同一 `clientId` 复用了不同输入 |
+| 413 | `payload_too_large` | 请求体超过上限 |
+| 500 | `internal` | 服务内部错误 |
+| 503 | `host_unavailable` | hibo Host 不可用或网络错误，`retryable` 为 `true` |
+| 504 | `timeout` | 等待 hibo Host 操作超时，`retryable` 为 `true` |
+
+hibo 错误映射：
+
+- `not_found` → 404 `not_found`
+- `invalid_argument` → 400 `invalid_request`
+- `busy` → 409 `busy`
+- `idempotency_conflict` → 409 `idempotency_conflict`
+- `payload_too_large` → 413 `payload_too_large`
+- `host_unavailable` 或网络错误 → 503 `host_unavailable`
+- `timeout` → 504 `timeout`
+- 其他 → 500 `internal`
+
+## 4. 接口
+
+### `GET /health`
+
+无需认证。
+
+```json
+{"status":"ok","version":"0.1.0","protocol":1}
+```
+
+### `GET /v1/info`
+
+```json
+{
+  "version": "0.1.0",
+  "protocol": 1,
+  "home": "D:\\Users\\user\\.hips",
+  "defaultWorkspace": "D:\\Users\\user\\.hips\\workspace",
+  "host": {
+    "status": "running",
+    "version": "0.1.0",
+    "protocol": 1,
+    "model": "default",
+    "capabilities": {}
+  }
+}
+```
+
+Host 不可用时 `host` 为：
+
+```json
+{"status":"unavailable","message":"..."}
+```
+
+`GET /v1/info` 在 Host 不可用时仍返回 `200`。
+
+### `GET /v1/sessions`
+
+返回 `{ "sessions": [{ "session": SessionMeta, "status": SessionStatus }] }`。
+
+`SessionStatus` 取值：
+
+- `idle`：无运行中 Turn，无待处理输入。
+- `running`：存在运行中 Turn 或待处理输入。
+- `blocked`：存在可恢复阻塞。
+- `unknown`：hibo Host 不可用，无法查询快照。
+
+按 `updatedAt` 降序。损坏的元数据文件记录日志并跳过。
+
+`SessionMeta`：
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "s_0123456789abcdef0123456789abcdef",
+  "title": "会话标题",
+  "workingDirectory": "D:\\projects\\foo",
+  "createdAt": "2026-12-17T03:00:00.000Z",
+  "updatedAt": "2026-12-17T03:00:00.000Z"
+}
+```
+
+### `POST /v1/sessions`
+
+请求体：
+
+```json
+{"title":"可选标题","cwd":"D:\\projects\\foo"}
+```
+
+- `cwd` 可省略。省略时使用默认 workspace。
+- 提供 `cwd` 时必须是非空字符串，且是已存在的目录。空白字符串返回 `400 invalid_request`。
+- 标题为空或省略时使用 `新会话`。
+- 返回 `201 { "session": SessionMeta }`。
+
+### `GET /v1/sessions/{id}`
+
+返回：
+
+```json
+{
+  "session": SessionMeta,
+  "status": "idle",
+  "snapshot": {}
+}
+```
+
+`snapshot` 是 hibo 的 `SessionSnapshot` 原样对象。Host 不可用时 `status` 为 `unknown`，`snapshot` 为 `null`，HTTP 仍返回 `200`。
+
+### `PATCH /v1/sessions/{id}`
+
+请求体：`{"title":"新标题"}`。标题去除首尾空白后必须非空，最长 200 字符。非法标题在查询会话是否存在之前返回 `400 invalid_request`。
+
+返回 `200 { "session": SessionMeta }`。
+
+### `DELETE /v1/sessions/{id}`
+
+- 先取消并等待在途 Turn，再调用 hibo `deleteData()`，成功后删除元数据文件。
+- 成功返回 `204`，无响应体。
+- 元数据不存在也返回 `204`。
+- 等待空闲超过 10 秒返回 `409 busy`，保留元数据。
+- 共享记忆不删除。
+
+### `POST /v1/sessions/{id}/messages`
+
+请求体：
+
+```json
+{
+  "clientId": "调用方冻结的幂等 ID",
+  "text": "用户文本",
+  "attachmentIds": ["att_xxx"],
+  "delivery": "steer"
+}
+```
+
+- `clientId` 必填，非空字符串，最长 200 字符。
+- `text` 可省略，默认为空字符串。
+- `attachmentIds` 可省略。每项为非空字符串。
+- `delivery` 可省略，默认 `steer`。取值：`steer`、`interrupt`、`next_turn`。
+- `text` 去除首尾空白后为空且没有附件时返回 `400 invalid_request`。
+- 服务端在文本前追加工作目录上下文：`[当前工作目录：<workingDirectory>]\n<text>`。工作目录上下文不参与空输入判断。
+- 同一会话同一 `clientId`、相同输入返回同一回执。输入不同返回 `409 idempotency_conflict`。
+- 返回 `202`，响应体为 hibo `MessageReceipt`：
+
+```json
+{"message_id":"m_xxx","seq":1,"accepted_at":"2026-12-17T03:00:00.000Z"}
+```
+
+### `POST /v1/sessions/{id}/cancel`
+
+请求体可省略。返回 `202`：
+
+```json
+{"sessionId":"s_xxx","status":"running"}
+```
+
+`status` 取值：`running`、`canceled`、`completed`、`failed`、`idle`。
+
+### `POST /v1/sessions/{id}/resume`
+
+请求体可省略。返回 `202`：
+
+```json
+{"sessionId":"s_xxx","accepted":true}
+```
+
+### `GET /v1/sessions/{id}/events`
+
+查询参数：
+
+- `after`：非负整数，默认 `0`。只返回游标大于 `after` 的持久事件。
+- `turnId`：可选。只返回指定 Turn 的事件。
+- 除 `after` 与 `turnId` 外的查询参数返回 `400 invalid_request`。其他路由不接受查询参数。
+
+按 `Accept` 选择表示：
+
+- `Accept: text/event-stream`：返回 SSE。连接建立后发送持久事件回放，再追加实时事件与模型增量。每 15 秒发送 `: ping` 注释。Host 重启、服务停止或客户端断开时连接关闭。
+- 其他 `Accept`：返回 JSON：
+
+```json
+{
+  "nextCursor": "5",
+  "events": [
+    {
+      "v": 1,
+      "type": "turn.ended",
+      "ts": "2026-12-17T03:00:01.000Z",
+      "cursor": "5",
+      "turn_id": "t_xxx",
+      "data": {}
+    }
+  ]
+}
+```
+
+SSE 帧只使用默认事件类型：
+
+```text
+data: {"v":1,"type":"...","ts":"...","cursor":"1","turn_id":"...","data":{}}
+
+```
+
+事件信封沿用 hibo 公共事件。`model.delta` 的 `cursor` 为 `null`，不持久化，不重放。
+
+### `POST /v1/attachments`
+
+请求头：
+
+- `Content-Type`：媒体类型。缺省 `application/octet-stream`。
+- `X-File-Name`：显示名。缺省 `attachment`。文件名为空时使用 `attachment`。
+
+请求体是原始字节。上限 32 MiB。非空请求体必填。返回 `201`：
+
+```json
+{
+  "attachment_id": "att_xxx",
+  "name": "notes.txt",
+  "media_type": "text/plain",
+  "size": 12,
+  "artifact": "..."
+}
+```
+
+### `POST /v1/host/restart`
+
+请求体可省略。
+
+- 如果有任意会话存在运行中 Turn 或待处理输入，返回 `409 busy`。
+- 无在途 Turn 时重启唯一 hibo Host。当前 SSE 连接关闭，客户端用快照加 cursor 重连。
+- 成功返回 `200`，响应体与 `GET /v1/info` 相同。
+- Host 不可用时也可调用，用于恢复 Host。
+
+### `POST /v1/service/stop`
+
+请求体可省略。返回 `202`：
+
+```json
+{"status":"stopping"}
+```
+
+- 响应完成后本地服务按序停机：关闭 HTTP 服务、停止 hibo Host、删除本实例的 `service.json` 与 `service.lock`。
+- 运行中的 Turn 会被中断。hibo 持久化数据保留，下次启动时恢复。
+- 客户端以“服务 PID 已退出，且 `service.json`、`service.lock`、hibo `api.json` 已删除”作为停机完成证据。`/health` 连接失败只证明 HTTP 监听已关闭，不能单独作为完成证据。`hips stop` 按此规则等待；等待超时或文件残留时返回失败。
+
+## 5. 路径与查询校验
+
+- `{id}` 解码后必须匹配 `^[A-Za-z0-9_-]{1,128}$`。否则返回 `400 invalid_request`。
+- 未知请求体字段返回 `400 invalid_request`。未知查询参数返回 `400 invalid_request`。
+- 未知路由返回 `404 not_found`。已知路径但方法不支持返回 `405 method_not_allowed`。
+- 非 GET 的 `/health` 先鉴权：无 token 返回 `401 unauthorized`，有 token 返回 `405 method_not_allowed`。
+- 路径百分号解码失败返回 `400 invalid_request`。
+
+## 6. 幂等与顺序
+
+- 消息提交以 `(sessionId, clientId)` 幂等。重试必须复用同一个 `clientId`。
+- `cancel`、`resume`、`DELETE`、`HostManager.restart` 和服务停止都可由客户端安全重试。
+- 会话元数据写入使用同目录临时文件加 rename。
+- 删除会话先清 hibo 执行数据，再删元数据。hibo 删除失败时保留元数据。
+
+## 7. 安全边界
+
+- 服务只绑定回环地址，用服务 token 鉴权。
+- hibo Host token 不通过本 API 暴露。
+- 模型 `api_key` 不通过本 API 暴露。
+- hibo 工具以当前系统用户权限执行。工作目录不是权限边界。

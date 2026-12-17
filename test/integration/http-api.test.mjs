@@ -1,0 +1,431 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import test from "node:test";
+import { readSseEvents } from "../../dist/shared/sse.js";
+import { startMockModelServer } from "../fixtures/mock-model-server.mjs";
+import { createTempProfile } from "../fixtures/temp-profile.mjs";
+import {
+  apiRequest,
+  delay,
+  forceCleanupRuntime,
+  readJson,
+  startServiceChild,
+  waitFor,
+} from "../fixtures/service-process.mjs";
+
+let mock;
+let profile;
+let service;
+let baseUrl;
+let token;
+
+test.before(async () => {
+  mock = await startMockModelServer();
+  profile = createTempProfile({ baseUrl: mock.baseUrl });
+  service = await startServiceChild(profile.home);
+  baseUrl = service.ready.baseUrl;
+  token = service.ready.discovery.token;
+});
+
+test.after(async () => {
+  try {
+    if (service) await service.stop();
+  } catch {
+    // Best effort cleanup.
+  }
+  await forceCleanupRuntime(profile.home);
+  await mock.close();
+  try {
+    profile.cleanup();
+  } catch {
+    // Best effort cleanup.
+  }
+});
+
+async function createSession(body = { title: "测试", cwd: profile.paths.workspaceDir }) {
+  const created = await apiRequest(baseUrl, token, "POST", "/v1/sessions", body);
+  assert.equal(created.status, 201);
+  return created.body.session;
+}
+
+async function waitIdle(id) {
+  let last;
+  await waitFor(async () => {
+    last = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${id}`);
+    return last.status === 200 && last.body.status === "idle" && last.body.snapshot.turns.length > 0;
+  }, 5_000, 50);
+  return last.body;
+}
+
+test("health is public and /v1 requires the service bearer token", async () => {
+  const health = await fetch(`${baseUrl}/health`);
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { status: "ok", version: "0.1.0", protocol: 1 });
+
+  const noAuth = await fetch(`${baseUrl}/v1/info`);
+  assert.equal(noAuth.status, 401);
+  assert.equal((await noAuth.json()).error.code, "unauthorized");
+
+  const wrongAuth = await apiRequest(baseUrl, "wrong-token", "GET", "/v1/info");
+  assert.equal(wrongAuth.status, 401);
+
+  const info = await apiRequest(baseUrl, token, "GET", "/v1/info");
+  assert.equal(info.status, 200);
+  assert.equal(info.body.home, profile.home);
+  assert.equal(info.body.defaultWorkspace, profile.paths.workspaceDir);
+  assert.equal(info.body.host.status, "running");
+  assert.equal(info.body.host.model, "default");
+  assert.doesNotMatch(JSON.stringify(info.body), /test-key|api_key/);
+
+  const laterNoAuth = await fetch(`${baseUrl}/health`, { method: "POST" });
+  assert.equal(laterNoAuth.status, 401);
+  const later = await fetch(`${baseUrl}/health`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(later.status, 405);
+  const missing = await apiRequest(baseUrl, token, "GET", "/v1/unknown");
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.error.code, "not_found");
+  const unknownQuery = await apiRequest(baseUrl, token, "GET", "/v1/sessions?limit=10");
+  assert.equal(unknownQuery.status, 400);
+  assert.equal(unknownQuery.body.error.code, "invalid_request");
+});
+
+test("sessions support validated create, detail, list, rename and idempotent delete", async () => {
+  const customDir = path.join(profile.dir, "custom");
+  fs.mkdirSync(customDir);
+  const created = await apiRequest(baseUrl, token, "POST", "/v1/sessions", {
+    title: "我的会话",
+    cwd: customDir,
+  });
+  assert.equal(created.status, 201);
+  const session = created.body.session;
+  assert.equal(session.title, "我的会话");
+  assert.equal(session.workingDirectory, customDir);
+  const metaFile = path.join(profile.paths.sessionMetaDir, `${session.id}.json`);
+  assert.equal(fs.existsSync(metaFile), true);
+
+  const defaulted = await apiRequest(baseUrl, token, "POST", "/v1/sessions");
+  assert.equal(defaulted.status, 201);
+  assert.equal(defaulted.body.session.title, "新会话");
+  assert.equal(defaulted.body.session.workingDirectory, profile.paths.workspaceDir);
+
+  assert.equal((await apiRequest(baseUrl, token, "POST", "/v1/sessions", { cwd: path.join(profile.dir, "missing") })).status, 400);
+  assert.equal((await apiRequest(baseUrl, token, "POST", "/v1/sessions", { cwd: "   " })).status, 400);
+  assert.equal((await apiRequest(baseUrl, token, "POST", "/v1/sessions", { unknown: true })).status, 400);
+
+  const detail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.status, "idle");
+  assert.equal(detail.body.snapshot.session_id, session.id);
+
+  const list = await apiRequest(baseUrl, token, "GET", "/v1/sessions");
+  assert.equal(list.status, 200);
+  assert.ok(list.body.sessions.some((item) => item.session.id === session.id));
+
+  const renamed = await apiRequest(baseUrl, token, "PATCH", `/v1/sessions/${session.id}`, {
+    title: " 新标题 ",
+  });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.body.session.title, "新标题");
+  assert.equal(
+    (await apiRequest(baseUrl, token, "PATCH", `/v1/sessions/${session.id}`, { title: "  " })).status,
+    400,
+  );
+  assert.equal(
+    (await apiRequest(baseUrl, token, "PATCH", `/v1/sessions/${session.id}`, { other: 1 })).status,
+    400,
+  );
+  assert.equal((await apiRequest(baseUrl, token, "GET", "/v1/sessions/s_missing")).status, 404);
+  assert.equal((await apiRequest(baseUrl, token, "GET", "/v1/sessions/bad%20id")).status, 400);
+  assert.equal((await apiRequest(baseUrl, token, "PUT", `/v1/sessions/${session.id}`, {})).status, 405);
+  const badTitle = "x".repeat(201);
+  assert.equal(
+    (await apiRequest(baseUrl, token, "PATCH", "/v1/sessions/s_missing", { title: badTitle })).status,
+    400,
+  );
+  assert.equal(
+    (await apiRequest(baseUrl, token, "PATCH", `/v1/sessions/${session.id}`, { title: badTitle })).status,
+    400,
+  );
+
+  const removed = await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
+  assert.equal(removed.status, 204);
+  assert.equal(fs.existsSync(metaFile), false);
+  assert.equal((await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`)).status, 204);
+  assert.equal((await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`)).status, 404);
+  await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${defaulted.body.session.id}`);
+});
+
+test("messages validate input, upload attachments, replay JSON events, and stream SSE", async () => {
+  const session = await createSession({ title: "消息测试" });
+  const invalidBodies = [
+    {},
+    { clientId: "c1", text: "  " },
+    { clientId: "c1", text: "hi", delivery: "unknown" },
+    { clientId: "c1", text: "hi", attachmentIds: [""] },
+    { clientId: "c1", text: "hi", extra: true },
+  ];
+  for (const body of invalidBodies) {
+    const response = await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/messages`, body);
+    assert.equal(response.status, 400, JSON.stringify(body));
+    assert.equal(response.body.error.code, "invalid_request");
+  }
+
+  const upload = await fetch(`${baseUrl}/v1/attachments`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "text/plain",
+      "X-File-Name": "notes.txt",
+    },
+    body: "attachment-body",
+  });
+  assert.equal(upload.status, 201);
+  const attachment = await upload.json();
+  assert.equal(attachment.name, "notes.txt");
+  assert.equal(attachment.media_type, "text/plain");
+  assert.equal(attachment.size, "attachment-body".length);
+
+  const emptyUpload = await fetch(`${baseUrl}/v1/attachments`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: "",
+  });
+  assert.equal(emptyUpload.status, 400);
+  const noAuthUpload = await fetch(`${baseUrl}/v1/attachments`, { method: "POST", body: "x" });
+  assert.equal(noAuthUpload.status, 401);
+
+  const sseController = new AbortController();
+  const sseResponse = await fetch(`${baseUrl}/v1/sessions/${session.id}/events?after=0`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+    signal: sseController.signal,
+  });
+  assert.equal(sseResponse.status, 200);
+  assert.match(sseResponse.headers.get("content-type"), /text\/event-stream/);
+  const streamed = [];
+  const consuming = (async () => {
+    for await (const event of readSseEvents(sseResponse.body)) {
+      streamed.push(event);
+      if (event.type === "turn.ended") {
+        sseController.abort();
+        break;
+      }
+    }
+  })();
+
+  const submitted = await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/messages`, {
+    clientId: "attach-1",
+    text: "",
+    attachmentIds: [attachment.attachment_id],
+    delivery: "steer",
+  });
+  assert.equal(submitted.status, 202);
+  assert.equal(typeof submitted.body.message_id, "string");
+  await consuming;
+  assert.ok(streamed.some((event) => event.type === "message.accepted"));
+  assert.ok(streamed.some((event) => event.type === "model.delta"));
+  assert.equal(streamed.at(-1).type, "turn.ended");
+  assert.equal(streamed.at(-1).data.end.status, "completed");
+
+  const ok = await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/messages`, {
+    clientId: "attach-2",
+    text: "你好",
+    delivery: "steer",
+  });
+  assert.equal(ok.status, 202);
+  await waitIdle(session.id);
+
+  const replay = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=0`);
+  assert.equal(replay.status, 200);
+  assert.equal(typeof replay.body.nextCursor, "string");
+  assert.ok(replay.body.events.some((event) => event.type === "turn.ended"));
+  assert.equal(
+    (await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=bad`)).status,
+    400,
+  );
+  assert.equal(
+    (await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=0&turnid=t_x`))
+      .status,
+    400,
+  );
+  const firstPage = await apiRequest(
+    baseUrl,
+    token,
+    "GET",
+    `/v1/sessions/${session.id}/events?after=0`,
+  );
+  const lastCursor = Number(firstPage.body.events.at(-1).cursor);
+  const tail = await apiRequest(
+    baseUrl,
+    token,
+    "GET",
+    `/v1/sessions/${session.id}/events?after=${lastCursor}`,
+  );
+  assert.deepEqual(tail.body.events, []);
+
+  const resumed = await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/resume`, {});
+  assert.equal(resumed.status, 202);
+  assert.equal(resumed.body.sessionId, session.id);
+  await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
+});
+
+function rawOversizedPost(baseUrl, route, headers, declaredLength) {
+  const url = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: url.hostname,
+        port: url.port,
+        path: route,
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Length": String(declaredLength),
+          Connection: "close",
+        },
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          text += chunk;
+        });
+        res.on("end", () => {
+          req.destroy();
+          resolve({ status: res.statusCode, body: text ? JSON.parse(text) : null });
+        });
+      },
+    );
+    req.on("error", (error) => {
+      if (!req.destroyed) reject(error);
+    });
+    req.flushHeaders();
+  });
+}
+
+test("request body limits return 413 payload_too_large", async () => {
+  const tooLargeJson = await fetch(`${baseUrl}/v1/sessions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ title: "x".repeat(1024 * 1024 + 10) }),
+  });
+  assert.equal(tooLargeJson.status, 413);
+  assert.equal((await tooLargeJson.json()).error.code, "payload_too_large");
+
+  const tooLargeAttachment = await rawOversizedPost(
+    baseUrl,
+    "/v1/attachments",
+    { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
+    32 * 1024 * 1024 + 1,
+  );
+  assert.equal(tooLargeAttachment.status, 413);
+  assert.equal(tooLargeAttachment.body.error.code, "payload_too_large");
+});
+
+test("host restart rejects busy sessions and succeeds once idle", async () => {
+  const session = await createSession({ title: "重启测试" });
+  await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/messages`, {
+    clientId: "restart-slow",
+    text: "SLOW",
+    delivery: "steer",
+  });
+  await waitFor(async () => mock.requests.length >= 1 && (await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`)).body.status === "running", 5_000, 50);
+  const before = readJson(profile.paths.hiboApiFile);
+  const busy = await apiRequest(baseUrl, token, "POST", "/v1/host/restart", {});
+  assert.equal(busy.status, 409);
+  assert.equal(busy.body.error.code, "busy");
+
+  await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/cancel`, {});
+  await waitFor(async () => (await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`)).body.status === "idle", 5_000, 50);
+  await delay(100);
+  const restarted = await apiRequest(baseUrl, token, "POST", "/v1/host/restart", {});
+  assert.equal(restarted.status, 200);
+  assert.equal(restarted.body.host.status, "running");
+  const after = readJson(profile.paths.hiboApiFile);
+  assert.notEqual(after.pid, before.pid);
+
+  const events = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=0`);
+  const ended = events.body.events.find((event) => event.type === "turn.ended");
+  assert.equal(ended.data.end.status, "canceled");
+  await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
+});
+
+test("blocked turns expose blocked status, reject restart, and resume", async () => {
+  const session = await createSession({ title: "阻塞测试" });
+  const submitted = await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/messages`, {
+    clientId: "blocked-1",
+    text: "BLOCK_ONCE 恢复",
+  });
+  assert.equal(submitted.status, 202);
+  await waitFor(async () => {
+    const detail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+    return detail.body.status === "blocked" && detail.body.snapshot?.blocked !== null;
+  }, 10_000, 50);
+  const detail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+  assert.equal(detail.body.status, "blocked");
+  assert.equal(detail.body.snapshot.blocked.retryable, true);
+  assert.ok(detail.body.snapshot.active_turn);
+
+  const list = await apiRequest(baseUrl, token, "GET", "/v1/sessions");
+  assert.equal(
+    list.body.sessions.find((item) => item.session.id === session.id)?.status,
+    "blocked",
+  );
+  const events = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=0`);
+  assert.ok(events.body.events.some((event) => event.type === "turn.blocked"));
+
+  const blockedRestart = await apiRequest(baseUrl, token, "POST", "/v1/host/restart", {});
+  assert.equal(blockedRestart.status, 409);
+  assert.equal(blockedRestart.body.error.code, "busy");
+
+  const resumed = await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/resume`, {});
+  assert.equal(resumed.status, 202);
+  assert.equal(resumed.body.accepted, true);
+  await waitFor(async () => {
+    const next = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+    return next.body.status === "idle" && next.body.snapshot.turns.at(-1)?.status === "completed";
+  }, 10_000, 50);
+  const finalDetail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+  assert.equal(finalDetail.body.snapshot.turns.at(-1).final_text, "恢复成功");
+  const finalEvents = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=0`);
+  assert.ok(finalEvents.body.events.some((event) => event.type === "turn.blocked"));
+  assert.ok(finalEvents.body.events.some((event) => event.type === "turn.ended"));
+  await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
+});
+
+test("host unavailability maps to 503 host_unavailable and restart recovers", async () => {
+  const session = await createSession({ title: "Host 恢复测试" });
+  const discovery = readJson(profile.paths.hiboApiFile);
+  process.kill(discovery.pid, "SIGTERM");
+  await waitFor(async () => {
+    const info = await apiRequest(baseUrl, token, "GET", "/v1/info");
+    return info.status === 200 && info.body.host.status === "unavailable";
+  }, 5_000, 50);
+
+  const detail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.status, "unknown");
+  assert.equal(detail.body.snapshot, null);
+
+  const submit = await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/messages`, {
+    clientId: "down-1",
+    text: "你好",
+  });
+  assert.equal(submit.status, 503);
+  assert.equal(submit.body.error.code, "host_unavailable");
+  assert.equal(submit.body.error.retryable, true);
+
+  const restarted = await apiRequest(baseUrl, token, "POST", "/v1/host/restart", {});
+  assert.equal(restarted.status, 200);
+  assert.equal(restarted.body.host.status, "running");
+  const recovered = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+  assert.equal(recovered.body.status, "idle");
+  await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
+});

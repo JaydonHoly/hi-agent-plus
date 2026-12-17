@@ -1,0 +1,113 @@
+# CLI 合同
+
+命令名：`hips`。入口：`dist/cli/main.js`。
+
+## 1. 全局参数
+
+```text
+hips [--home <dir>] <command> [options]
+```
+
+- `--home <dir>` 指定数据目录，同时是 hibo home。也可用 `HIPS_HOME` 环境变量。
+- 优先级：`--home` > `HIPS_HOME` > `~/.hips`。
+- `-h` / `--help` 输出命令帮助，退出码 0。
+- `--version` 输出版本，退出码 0。
+
+## 2. 命令
+
+### `hips init`
+
+```text
+hips init [--provider <openai-compatible|anthropic>] [--base-url <url>] [--model <name>] [--api-key <key>]
+```
+
+- 创建 `.hips` 目录布局：`skills/`、`workspace/`、`run/`、`logs/`、`app/session-meta/`。
+- 写入唯一 `config.toml`，模型名为 `default`。
+- `provider` 缺省 `openai-compatible`。`base-url` 和 `model` 必填。`api-key` 可留空，用于本地模型。
+- 缺参数时在交互式终端提示输入。非交互终端缺必填参数时报错，退出码 1。
+- 输入 API key 时不回显，也不写入标准输出。
+- `config.toml` 已存在时立即报错，不进入参数提示，不覆盖，退出码 1。
+- 配置格式和语义由 hibo 校验。本命令不解析 TOML，不复制 hibo 校验规则。
+- 成功退出码 0。
+
+### `hips serve`
+
+- 在本地服务前台启动唯一 hibo Host 与 HTTP API。
+- 成功后输出服务地址和 home。服务 token 不输出。
+- `config.toml` 不存在时报错，退出码 1。
+- 已有存活本地服务时报错，退出码 1。
+- `Ctrl+C` 时按有序停机流程清理。
+
+### `hips run`
+
+```text
+hips run <text...> [--session <id>] [--cwd <dir>] [--delivery <steer|interrupt|next_turn>]
+```
+
+- 服务未运行时自动以后台分离进程拉起服务，并等待就绪。
+- 未指定 `--session` 时创建新会话。工作目录取 `--cwd` 或当前目录。标题取任务文本前 40 个字符。
+- 指定 `--session` 时复用会话。会话存在运行中 Turn 或待处理输入时报错，退出码 1。
+- 提交前生成 `clientId`。服务端重试时数量由调用方控制。
+- 标准输出只写助手文本（模型文本增量或冻结文本）。工具调用、阻塞和错误写标准错误。
+- 事件流连接中断或正常结束时，按已有 cursor 重连；超过 20 次重连尝试仍无终态时输出错误并以退出码 1 结束。连接中断后，当前步骤的实时增量可能跳过，最终以冻结文本补齐该步骤，避免重复或漏字；后续步骤恢复正常流式输出。`run` 与 `chat` 遵循相同规则。
+- 退出码：
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | Turn 完成（`completed`） |
+| 1 | 参数错误、服务错误、Turn 失败或阻塞 |
+| 130 | Turn 被取消（`canceled`）或用户中断 |
+
+### `hips chat`
+
+```text
+hips chat [--session <id>] [--cwd <dir>]
+```
+
+- 交互式多轮会话。未指定 `--session` 时创建新会话。
+- 输入 `/exit` 或文件结束（Ctrl+D）退出，退出码 0。
+- 每轮提交后等待该轮结束，再接受下一轮输入。
+- 标准输出只写助手文本。提示符、工具进度和错误写标准错误。
+- 某一轮失败或阻塞时打印错误并继续交互。阻塞轮次不能自动继续；用户可退出后用其他接口恢复。
+
+### `hips sessions`
+
+- 列出所有会话：ID、标题、状态、工作目录、更新时间。
+- 服务未运行时自动拉起。
+- 输出到标准输出。
+
+### `hips restart`
+
+- 请求本地服务重启唯一 hibo Host，使 `config.toml` 和 `skills/` 变更生效。
+- 服务未运行时自动拉起后执行重启。
+- 存在在途 Turn 时返回 `409 busy`，退出码 1。
+- 成功时输出 Host 状态和模型名，退出码 0。
+
+### `hips stop`
+
+- 停止正在运行的本地服务及其 hibo Host。
+- 服务未运行时不自动拉起，输出“本地服务未运行”，退出码 0。
+- 服务处于启动窗口（已持锁、尚未写发现文件）时等待其就绪后停止；等待超时报错，退出码 1。
+- 等待服务进程退出，并确认 `run/service.json`、`run/service.lock`、`run/api.json` 已清理后输出“本地服务已停止”，退出码 0。等待超时或文件残留时报错，退出码 1。
+- 运行中的 Turn 会被中断，hibo 持久化数据保留。
+
+## 3. 服务自动拉起
+
+- `run`、`chat`、`sessions`、`restart` 发现服务未运行时启动。`stop` 不自动启动服务。
+
+```text
+node <package>/dist/service/main.js --home <home>
+```
+
+- 子进程分离运行，标准输入输出被忽略。日志写 `<home>/logs/app.log`。
+- CLI 轮询 `run/service.json`，并验证 `GET /health` 与 `GET /v1/info` 通过认证。
+- 等待上限 20 秒。超时后报错并提示查看 `logs/app.log`。
+- 未初始化时（`config.toml` 不存在）不自动拉起服务，提示先执行 `hips init`。
+
+## 4. 退出码总表
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 成功 |
+| 1 | 一般错误：参数、初始化、服务、Host、Turn 失败或阻塞 |
+| 130 | Turn 取消或用户中断 |

@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { startMockModelServer } from "../fixtures/mock-model-server.mjs";
+import { createTempProfile } from "../fixtures/temp-profile.mjs";
+import {
+  apiRequest,
+  delay,
+  forceCleanupRuntime,
+  readJson,
+  runCli,
+  waitFor,
+  waitForService,
+} from "../fixtures/service-process.mjs";
+
+test("complete local agent flow: tools, shared memory, concurrency, cancel, restart, delete, persistence", async (t) => {
+  const mock = await startMockModelServer();
+  const profile = createTempProfile({ baseUrl: mock.baseUrl });
+  t.after(async () => {
+    await forceCleanupRuntime(profile.home);
+    await mock.close();
+    try {
+      profile.cleanup();
+    } catch {
+      // Best effort cleanup.
+    }
+  });
+  const home = profile.home;
+  const workspace = profile.paths.workspaceDir;
+
+  // 1. CLI auto-starts the service and completes a turn.
+  const firstRun = await runCli(home, ["run", "你好"], { cwd: workspace });
+  assert.equal(firstRun.code, 0, firstRun.stderr);
+  assert.equal(firstRun.stdout, "回显：你好\n");
+  let ready = await waitForService(home);
+  const api = (method, route, body) =>
+    apiRequest(
+      `http://127.0.0.1:${ready.discovery.port}`,
+      ready.discovery.token,
+      method,
+      route,
+      body,
+    );
+
+  const initialSessions = await api("GET", "/v1/sessions");
+  assert.equal(initialSessions.body.sessions.length, 1);
+  const firstSessionId = initialSessions.body.sessions[0].session.id;
+  assert.equal(initialSessions.body.sessions[0].status, "idle");
+
+  // 2. Built-in hibo tool call.
+  fs.writeFileSync(path.join(workspace, "hello.txt"), "hello-from-file\n", "utf8");
+  const toolRun = await runCli(home, ["run", "READ_FILE: hello.txt"], { cwd: workspace });
+  assert.equal(toolRun.code, 0, toolRun.stderr);
+  assert.match(toolRun.stdout, /hello-from-file/);
+  assert.match(toolRun.stderr, /\[工具\] read_file/);
+  assert.match(toolRun.stderr, /\[工具结果\] ok/);
+
+  // 3. Shared memory across sessions.
+  const rememberRun = await runCli(home, ["run", "REMEMBER: 用户最喜欢的颜色是蓝色"], {
+    cwd: workspace,
+  });
+  assert.equal(rememberRun.code, 0, rememberRun.stderr);
+  assert.match(rememberRun.stdout, /已记住/);
+  const recallRun = await runCli(home, ["run", "用户最喜欢什么颜色？"], { cwd: workspace });
+  assert.equal(recallRun.code, 0, recallRun.stderr);
+  assert.match(recallRun.stdout, /蓝色/);
+  assert.equal(fs.existsSync(profile.paths.memoryFile), true);
+  assert.match(fs.readFileSync(profile.paths.memoryFile, "utf8"), /蓝色/);
+  const recallRequest = mock.requests.find((request) => {
+    const messages = request.messages ?? [];
+    const user = [...messages].reverse().find((message) => message.role === "user");
+    return typeof user?.content === "string" && user.content.includes("什么颜色");
+  });
+  assert.ok(recallRequest, "recall request should reach the model");
+  assert.match(JSON.stringify(recallRequest.messages), /蓝色/);
+
+  // 4. Concurrent sessions with different working directories.
+  const dirA = path.join(profile.dir, "project-a");
+  const dirB = path.join(profile.dir, "project-b");
+  fs.mkdirSync(dirA);
+  fs.mkdirSync(dirB);
+  const [runA, runB] = await Promise.all([
+    runCli(home, ["run", "任务A"], { cwd: dirA }),
+    runCli(home, ["run", "任务B"], { cwd: dirB }),
+  ]);
+  assert.equal(runA.code, 0, runA.stderr);
+  assert.equal(runB.code, 0, runB.stderr);
+  assert.equal(runA.stdout, "回显：任务A\n");
+  assert.equal(runB.stdout, "回显：任务B\n");
+  const modelTexts = mock.requests.map((request) => JSON.stringify(request.messages ?? []));
+  assert.ok(modelTexts.some((text) => text.includes(dirA.replaceAll("\\", "\\\\")) && text.includes("任务A")));
+  assert.ok(modelTexts.some((text) => text.includes(dirB.replaceAll("\\", "\\\\")) && text.includes("任务B")));
+  const afterConcurrent = await api("GET", "/v1/sessions");
+  const sessionA = afterConcurrent.body.sessions.find(
+    (item) => item.session.workingDirectory === dirA,
+  );
+  const sessionB = afterConcurrent.body.sessions.find(
+    (item) => item.session.workingDirectory === dirB,
+  );
+  assert.ok(sessionA && sessionB);
+  assert.equal(sessionA.session.title, "任务A");
+  assert.equal(sessionB.session.title, "任务B");
+
+  // 5. Slow turn: restart guard, cancel, and CLI exit code 130.
+  const slowPromise = runCli(home, ["run", "SLOW"], { cwd: workspace });
+  let slowSession = null;
+  await waitFor(async () => {
+    const list = await api("GET", "/v1/sessions");
+    const found = list.body.sessions.find((item) => item.session.title === "SLOW");
+    if (found?.status === "running") {
+      slowSession = found.session;
+      return true;
+    }
+    return false;
+  }, 5_000, 40);
+  assert.ok(slowSession);
+  await delay(250);
+  const busyRestart = await api("POST", "/v1/host/restart", {});
+  assert.equal(busyRestart.status, 409);
+  assert.equal(busyRestart.body.error.code, "busy");
+  const cancelled = await api("POST", `/v1/sessions/${slowSession.id}/cancel`, {});
+  assert.equal(cancelled.status, 202);
+  const slowResult = await slowPromise;
+  assert.equal(slowResult.code, 130, slowResult.stderr);
+  assert.match(slowResult.stdout, /慢速回答开始/);
+  assert.match(slowResult.stderr, /\[已取消\]/);
+  await waitFor(async () => (await api("GET", `/v1/sessions/${slowSession.id}`)).body.status === "idle", 5_000, 50);
+  const slowDetail = await api("GET", `/v1/sessions/${slowSession.id}`);
+  assert.equal(slowDetail.body.snapshot.turns.at(-1).status, "canceled");
+  const slowEvents = await api("GET", `/v1/sessions/${slowSession.id}/events?after=0`);
+  assert.equal(slowEvents.body.events.at(-1).type, "turn.ended");
+  assert.equal(slowEvents.body.events.at(-1).data.end.status, "canceled");
+
+  // 6. Restart host, then continue an existing session with new hibo pid.
+  const beforeRestart = readJson(profile.paths.hiboApiFile);
+  const restarted = await runCli(home, ["restart"]);
+  assert.equal(restarted.code, 0, restarted.stderr);
+  assert.match(restarted.stdout, /hibo Host 已重启/);
+  const afterRestart = readJson(profile.paths.hiboApiFile);
+  assert.notEqual(afterRestart.pid, beforeRestart.pid);
+  const continued = await runCli(home, ["run", "--session", firstSessionId, "重启后继续"], {
+    cwd: workspace,
+  });
+  assert.equal(continued.code, 0, continued.stderr);
+  assert.equal(continued.stdout, "回显：重启后继续\n");
+  const firstDetail = await api("GET", `/v1/sessions/${firstSessionId}`);
+  assert.equal(firstDetail.body.snapshot.turns.length, 2);
+  assert.equal(firstDetail.body.snapshot.turns[0].final_text, "回显：你好");
+
+  // 7. Delete session removes metadata and hibo execution data, keeps shared memory.
+  const rememberSession = afterConcurrent.body.sessions.find((item) =>
+    item.session.title.startsWith("REMEMBER:"),
+  );
+  assert.ok(rememberSession);
+  const rememberId = rememberSession.session.id;
+  assert.equal(
+    (await api("DELETE", `/v1/sessions/${rememberId}`)).status,
+    204,
+  );
+  assert.equal(fs.existsSync(path.join(profile.paths.sessionMetaDir, `${rememberId}.json`)), false);
+  assert.equal(fs.existsSync(path.join(profile.paths.dataDir, "sessions", `${rememberId}.jsonl`)), false);
+  assert.equal(fs.existsSync(path.join(profile.paths.dataDir, "events", `${rememberId}.jsonl`)), false);
+  assert.match(fs.readFileSync(profile.paths.memoryFile, "utf8"), /蓝色/);
+  const recallAfterDelete = await runCli(home, ["run", "用户最喜欢什么颜色？"], { cwd: workspace });
+  assert.equal(recallAfterDelete.code, 0, recallAfterDelete.stderr);
+  assert.match(recallAfterDelete.stdout, /蓝色/);
+
+  // 8. Graceful stop, then auto-start again with sessions and memory intact.
+  const stop = await runCli(home, ["stop"]);
+  assert.equal(stop.code, 0, stop.stderr);
+  assert.equal(fs.existsSync(profile.paths.serviceFile), false);
+  assert.equal(fs.existsSync(profile.paths.hiboApiFile), false);
+  const restartedRun = await runCli(home, ["run", "--session", firstSessionId, "再次启动"], {
+    cwd: workspace,
+  });
+  assert.equal(restartedRun.code, 0, restartedRun.stderr);
+  assert.equal(
+    restartedRun.stdout,
+    "回显：再次启动\n",
+    JSON.stringify({ stderr: restartedRun.stderr }),
+  );
+  ready = await waitForService(home);
+  const persisted = await api("GET", `/v1/sessions/${firstSessionId}`);
+  assert.equal(persisted.body.snapshot.turns.length, 3);
+  const recallAfterRestart = await runCli(home, ["run", "用户最喜欢什么颜色？"], { cwd: workspace });
+  assert.equal(recallAfterRestart.code, 0, recallAfterRestart.stderr);
+  assert.match(recallAfterRestart.stdout, /蓝色/);
+
+  const stopAgain = await runCli(home, ["stop"]);
+  assert.equal(stopAgain.code, 0, stopAgain.stderr);
+});

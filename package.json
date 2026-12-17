@@ -1,0 +1,33 @@
+{
+  "name": "hi-agent-plus",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A local general-purpose agent service built on hibo.",
+  "bin": {
+    "hips": "dist/cli/main.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/service/main.js",
+    "test": "npm run build && node --test \"test/**/*.test.mjs\""
+  },
+  "dependencies": {
+    "hibo": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo/-/hibo-0.1.0.tgz"
+  },
+  "optionalDependencies": {
+    "hibo-linux-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-linux-x64/-/hibo-linux-x64-0.1.0.tgz",
+    "hibo-win32-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-win32-x64/-/hibo-win32-x64-0.1.0.tgz"
+  },
+  "overrides": {
+    "hibo-linux-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-linux-x64/-/hibo-linux-x64-0.1.0.tgz",
+    "hibo-win32-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-win32-x64/-/hibo-win32-x64-0.1.0.tgz"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}
