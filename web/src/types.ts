@@ -1,0 +1,149 @@
+export interface BootInfo {
+  token: string;
+  version: string;
+  protocol: number;
+}
+
+export type SessionStatus = "idle" | "running" | "blocked" | "unknown";
+export type TurnOutcome = "completed" | "canceled" | "failed";
+
+export interface LastTurnSummary {
+  turnId: string;
+  status: TurnOutcome;
+  endedAt: string;
+}
+
+export interface SessionMeta {
+  schemaVersion: number;
+  id: string;
+  title: string;
+  workingDirectory: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionSummary {
+  session: SessionMeta;
+  status: SessionStatus;
+  lastTurn: LastTurnSummary | null;
+}
+
+export interface SnapshotTurn {
+  turn_id: string;
+  status: string;
+  steps?: number;
+  started_at?: string | null;
+  ended_at?: string | null;
+  final_text?: string | null;
+}
+
+export interface SessionSnapshot {
+  turns?: SnapshotTurn[];
+  [key: string]: unknown;
+}
+
+export interface SessionDetail {
+  session: SessionMeta;
+  status: SessionStatus;
+  snapshot: SessionSnapshot | null;
+}
+
+export interface TurnEvent {
+  v?: number;
+  type: string;
+  ts?: string;
+  cursor?: string | null;
+  turn_id?: string | null;
+  data?: Record<string, unknown>;
+}
+
+export interface EventBatch {
+  nextCursor?: string;
+  events?: TurnEvent[];
+}
+
+export interface AttachmentRecord {
+  attachment_id: string;
+  name: string;
+  media_type: string;
+  size: number;
+  artifact?: string;
+}
+
+export interface MessageReceipt {
+  message_id: string;
+  seq: number;
+  accepted_at: string;
+}
+
+export interface HostInfo {
+  status: string;
+  model?: string;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface ServiceInfo {
+  version: string;
+  protocol: number;
+  home: string;
+  defaultWorkspace: string;
+  host: HostInfo;
+}
+
+export interface ApiErrorEnvelope {
+  error?: {
+    code?: string;
+    message?: string;
+    retryable?: boolean;
+  };
+}
+
+export type ToastKind = "info" | "error" | "success";
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  kind: ToastKind;
+}
+
+export interface PromptDialogState {
+  kind: "prompt";
+  id: string;
+  title: string;
+  label: string;
+  value: string;
+  placeholder?: string;
+  hint?: string;
+  confirmLabel: string;
+  mono?: boolean;
+  validate?: (value: string) => string | null;
+}
+
+export interface ConfirmDialogState {
+  kind: "confirm";
+  id: string;
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  danger?: boolean;
+}
+
+export type DialogState = PromptDialogState | ConfirmDialogState;
+
+export interface AttachmentDraft {
+  localId: string;
+  name: string;
+  size: number;
+  mediaType: string;
+  status: "uploading" | "ready" | "error";
+  attachmentId: string | null;
+  error: string | null;
+}
+
+export interface BlockedInfo {
+  code: string;
+  message: string;
+  retryable: boolean;
+}

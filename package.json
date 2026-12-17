@@ -8,15 +8,17 @@
     "hips": "dist/cli/main.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && tsc -p web/tsconfig.json && vite build",
     "start": "node dist/service/main.js",
     "test": "npm run build && node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
-    "hibo": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo/-/hibo-0.1.0.tgz"
+    "hibo": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo/-/hibo-0.1.0.tgz",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "optionalDependencies": {
     "hibo-linux-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-linux-x64/-/hibo-linux-x64-0.1.0.tgz",
@@ -28,6 +30,10 @@
   },
   "devDependencies": {
     "@types/node": "22.20.8",
-    "typescript": "5.9.3"
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "5.9.3",
+    "vite": "^8.4.4"
   }
 }

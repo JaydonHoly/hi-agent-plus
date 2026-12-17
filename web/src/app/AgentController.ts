@@ -1,0 +1,1148 @@
+import { ApiError, createApi, type HipsApi } from "../api/client.ts";
+import {
+  applyTranscriptEvent,
+  clearStreamingState,
+  createTranscript,
+  getLastBlockedTurn,
+  getTurnBlockedInfo,
+  markBlockedTurnRunning,
+  type Transcript,
+} from "../core/transcript.ts";
+import {
+  autoTitle,
+  errorText,
+  isAbsolutePath,
+  normalizePath,
+  pathKey,
+} from "../core/format.ts";
+import {
+  baselineSeenTurns,
+  lastTurnFromSnapshot,
+  loadActiveSession,
+  loadExtraWorkspaces,
+  loadResumedTurns,
+  loadSeenTurns,
+  markSessionSeen,
+  markWorkspaceSeen,
+  pruneResumedTurns,
+  pruneSeenTurns,
+  saveActiveSession,
+  saveExtraWorkspaces,
+  saveResumedTurns,
+  saveSeenTurns,
+  type ResumedTurnMarker,
+  type ResumedTurnMarkers,
+  type SeenTurns,
+  type StorageLike,
+} from "../core/workspaces.ts";
+import type {
+  AttachmentDraft,
+  BlockedInfo,
+  BootInfo,
+  ConfirmDialogState,
+  DialogState,
+  EventBatch,
+  LastTurnSummary,
+  PromptDialogState,
+  ServiceInfo,
+  SessionDetail,
+  SessionMeta,
+  SessionStatus,
+  SessionSummary,
+  ToastItem,
+  ToastKind,
+  TurnEvent,
+} from "../types.ts";
+
+export interface ActiveState {
+  mode: "draft" | "session";
+  cwd: string;
+  sessionId: string | null;
+}
+
+export interface AppState {
+  ready: boolean;
+  fatalError: string | null;
+  info: ServiceInfo | null;
+  hostAvailable: boolean;
+  hostMessage: string;
+  sessions: SessionSummary[];
+  extraWorkspaces: string[];
+  seenTurns: SeenTurns;
+  active: ActiveState;
+  activeMeta: SessionMeta | null;
+  sessionStatus: SessionStatus;
+  blockedInfo: BlockedInfo | null;
+  transcript: Transcript;
+  transcriptVersion: number;
+  cursor: number;
+  loadingSession: boolean;
+  hostRestarting: boolean;
+  submitting: boolean;
+  attachments: AttachmentDraft[];
+  composerText: string;
+  composerFocusSignal: number;
+  toasts: ToastItem[];
+  dialog: DialogState | null;
+}
+
+type PromptOptions = Omit<PromptDialogState, "kind" | "id">;
+type ConfirmOptions = Omit<ConfirmDialogState, "kind" | "id">;
+
+function isHostFailure(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    (error.code === "host_unavailable" ||
+      error.code === "timeout" ||
+      error.code === "network_error")
+  );
+}
+
+function maxCursor(start: number, batch: EventBatch): number {
+  let cursor = Number.isFinite(start) ? start : 0;
+  const next = Number(batch.nextCursor);
+  if (Number.isFinite(next) && next > cursor) cursor = next;
+  for (const event of batch.events ?? []) {
+    if (typeof event.cursor === "string" && event.cursor.length > 0) {
+      const value = Number(event.cursor);
+      if (Number.isFinite(value) && value > cursor) cursor = value;
+    }
+  }
+  return cursor;
+}
+
+function mergeSummaryFromDetail(sessions: SessionSummary[], detail: SessionDetail): SessionSummary[] {
+  const meta = detail.session;
+  const lastTurn = lastTurnFromSnapshot(detail.snapshot?.turns);
+  const exists = sessions.some((item) => item.session.id === meta.id);
+  if (!exists) {
+    return [{ session: meta, status: detail.status, lastTurn }, ...sessions];
+  }
+  return sessions.map((item) =>
+    item.session.id === meta.id
+      ? { ...item, session: meta, status: detail.status, lastTurn }
+      : item,
+  );
+}
+
+function mergeSummaryFromEvent(
+  sessions: SessionSummary[],
+  sessionId: string,
+  patch: Partial<SessionSummary>,
+): { sessions: SessionSummary[]; updated: SessionSummary | null } {
+  let updated: SessionSummary | null = null;
+  const next = sessions.map((item) => {
+    if (item.session.id !== sessionId) return item;
+    updated = { ...item, ...patch };
+    return updated;
+  });
+  return { sessions: next, updated };
+}
+
+export class AgentController {
+  private readonly api: HipsApi;
+  private readonly storage: StorageLike;
+  private state: AppState;
+  private listeners = new Set<() => void>();
+  private streamController: AbortController | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private infoTimer: ReturnType<typeof setInterval> | null = null;
+  private toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private dialogResolver: ((value: string | boolean | null) => void) | null = null;
+  private pendingIdentity: { key: string; clientId: string } | null = null;
+  private resumedTurns: ResumedTurnMarkers = {};
+  private contextEpoch = 0;
+  private refreshInFlight = false;
+  private infoInFlight = false;
+  private initializing = false;
+  private disposed = false;
+  private visibilityHandler = (): void => {
+    if (document.hidden) return;
+    void this.refreshInfo();
+    void this.refreshSessions();
+    if (this.state.active.mode === "session" && this.state.active.sessionId) {
+      this.ensureStream(this.state.active.sessionId, this.contextEpoch);
+    }
+  };
+
+  constructor(options: { boot: BootInfo; storage: StorageLike; baseUrl?: string; api?: HipsApi }) {
+    this.storage = options.storage;
+    this.api =
+      options.api ?? createApi({ token: options.boot.token, baseUrl: options.baseUrl });
+    this.state = {
+      ready: false,
+      fatalError: null,
+      info: null,
+      hostAvailable: true,
+      hostMessage: "",
+      sessions: [],
+      extraWorkspaces: [],
+      seenTurns: {},
+      active: { mode: "draft", cwd: "", sessionId: null },
+      activeMeta: null,
+      sessionStatus: "idle",
+      blockedInfo: null,
+      transcript: createTranscript(),
+      transcriptVersion: 0,
+      cursor: 0,
+      loadingSession: false,
+      hostRestarting: false,
+      submitting: false,
+      attachments: [],
+      composerText: "",
+      composerFocusSignal: 0,
+      toasts: [],
+      dialog: null,
+    };
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getState = (): AppState => this.state;
+
+  private set(patch: Partial<AppState>): void {
+    if (this.disposed) return;
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+
+  showToast(message: string, kind: ToastKind = "info"): void {
+    if (this.disposed || !message) return;
+    const id = crypto.randomUUID();
+    const toast: ToastItem = { id, message, kind };
+    this.set({ toasts: [...this.state.toasts, toast].slice(-3) });
+    const timer = setTimeout(
+      () => this.removeToast(id),
+      kind === "error" ? 5000 : 3200,
+    );
+    this.toastTimers.set(id, timer);
+  }
+
+  removeToast(id: string): void {
+    const timer = this.toastTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.toastTimers.delete(id);
+    }
+    if (this.state.toasts.some((item) => item.id === id)) {
+      this.set({ toasts: this.state.toasts.filter((item) => item.id !== id) });
+    }
+  }
+
+  askPrompt(options: PromptOptions): Promise<string | null> {
+    return new Promise((resolve) => {
+      this.resolveDialog(this.state.dialog?.kind === "confirm" ? false : null);
+      this.dialogResolver = (value) => resolve(typeof value === "string" ? value : null);
+      this.set({ dialog: { ...options, kind: "prompt", id: crypto.randomUUID() } });
+    });
+  }
+
+  askConfirm(options: ConfirmOptions): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.resolveDialog(this.state.dialog?.kind === "prompt" ? null : false);
+      this.dialogResolver = (value) => resolve(Boolean(value));
+      this.set({ dialog: { ...options, kind: "confirm", id: crypto.randomUUID() } });
+    });
+  }
+
+  resolveDialog(value: string | boolean | null): void {
+    const dialog = this.state.dialog;
+    const resolver = this.dialogResolver;
+    this.dialogResolver = null;
+    if (dialog) this.set({ dialog: null });
+    if (resolver) resolver(value);
+  }
+
+  private defaultCwd(): string {
+    return this.state.info?.defaultWorkspace || this.state.active.cwd || "";
+  }
+
+  private setResumedMarker(sessionId: string, marker: ResumedTurnMarker): void {
+    this.resumedTurns = { ...this.resumedTurns, [sessionId]: marker };
+    saveResumedTurns(this.storage, this.resumedTurns);
+  }
+
+  private clearResumedMarker(sessionId: string): void {
+    if (!(sessionId in this.resumedTurns)) return;
+    const next = { ...this.resumedTurns };
+    delete next[sessionId];
+    this.resumedTurns = next;
+    saveResumedTurns(this.storage, next);
+  }
+
+  private syncResumedMarkers(sessions: SessionSummary[]): void {
+    const next = pruneResumedTurns(this.resumedTurns, sessions);
+    if (next !== this.resumedTurns) {
+      this.resumedTurns = next;
+      saveResumedTurns(this.storage, next);
+    }
+  }
+
+  private clearStaleResumedMarkers(sessions: SessionSummary[]): void {
+    for (const id of Object.keys(this.resumedTurns)) {
+      const summary = sessions.find((item) => item.session.id === id);
+      if (!summary) continue;
+      if (summary.status !== "blocked" && summary.status !== "unknown") {
+        this.clearResumedMarker(id);
+      }
+    }
+  }
+
+  private markerInvalidatedByEvents(sessionId: string, events: TurnEvent[]): boolean {
+    const marker = this.resumedTurns[sessionId];
+    if (!marker) return false;
+    const invalidated = events.some((event) => {
+      if (typeof event.cursor !== "string" || event.cursor.length === 0) return false;
+      const cursor = Number(event.cursor);
+      if (!Number.isFinite(cursor) || cursor <= marker.cursor) return false;
+      return event.type === "turn.blocked" || event.type === "turn.ended" || event.type === "turn.started";
+    });
+    if (invalidated) this.clearResumedMarker(sessionId);
+    return invalidated;
+  }
+
+  activeCwd(): string {
+    return this.state.active.mode === "session"
+      ? this.state.activeMeta?.workingDirectory ?? this.state.active.cwd
+      : this.state.active.cwd;
+  }
+
+  private applyInfo(info: ServiceInfo): boolean {
+    const wasAvailable = this.state.hostAvailable;
+    const running = info?.host?.status === "running";
+    this.set({
+      info,
+      hostAvailable: running,
+      hostMessage: running ? "" : info?.host?.message ?? "无法连接 hibo Host",
+    });
+    return wasAvailable !== running;
+  }
+
+  markSeenWorkspace(path: string): void {
+    const next = markWorkspaceSeen(this.state.seenTurns, this.state.sessions, path);
+    if (next !== this.state.seenTurns) {
+      saveSeenTurns(this.storage, next);
+      this.set({ seenTurns: next });
+    }
+  }
+
+  startNewDraft(cwd: string, options: { focus?: boolean } = {}): void {
+    this.contextEpoch += 1;
+    this.stopStream();
+    this.pendingIdentity = null;
+    saveActiveSession(this.storage, null);
+    const patch: Partial<AppState> = {
+      active: { mode: "draft", cwd: cwd || this.defaultCwd(), sessionId: null },
+      activeMeta: null,
+      sessionStatus: "idle",
+      blockedInfo: null,
+      transcript: createTranscript(),
+      transcriptVersion: this.state.transcriptVersion + 1,
+      cursor: 0,
+      loadingSession: false,
+      submitting: false,
+      attachments: [],
+      composerText: "",
+    };
+    if (options.focus !== false) patch.composerFocusSignal = this.state.composerFocusSignal + 1;
+    this.set(patch);
+  }
+
+  setComposerText(text: string): void {
+    this.set({ composerText: text });
+  }
+
+  requestComposerFocus(): void {
+    this.set({ composerFocusSignal: this.state.composerFocusSignal + 1 });
+  }
+
+  quickPrompt(text: string): void {
+    this.setComposerText(text);
+    this.requestComposerFocus();
+  }
+
+  private stopStream(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.streamController) {
+      const controller = this.streamController;
+      this.streamController = null;
+      controller.abort();
+    }
+  }
+
+  private scheduleReconnect(sessionId: string, epoch: number, attempt: number): void {
+    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+    const delayMs = Math.min(1000 * 2 ** Math.min(attempt, 2), 5000);
+    this.reconnectTimer = setTimeout(async () => {
+      this.reconnectTimer = null;
+      if (this.disposed || epoch !== this.contextEpoch) return;
+      if (this.state.active.mode !== "session" || this.state.active.sessionId !== sessionId) return;
+      if (document.hidden || this.streamController) return;
+      try {
+        const info = await this.api.getInfo();
+        const changed = this.applyInfo(info);
+        if (changed && this.state.hostAvailable) {
+          await this.refreshSessions();
+        }
+      } catch (error) {
+        if (isHostFailure(error)) {
+          this.set({ hostAvailable: false, hostMessage: error.message });
+        }
+      }
+      if (this.disposed || epoch !== this.contextEpoch) return;
+      if (this.state.active.mode !== "session" || this.state.active.sessionId !== sessionId) return;
+      if (this.streamController) return;
+      void this.runStream(sessionId, epoch, attempt);
+    }, delayMs);
+  }
+
+  private async runStream(sessionId: string, epoch: number, attempt: number): Promise<void> {
+    if (this.disposed || epoch !== this.contextEpoch || this.state.loadingSession) return;
+    if (this.state.active.mode !== "session" || this.state.active.sessionId !== sessionId) return;
+    if (this.streamController) return;
+    const controller = new AbortController();
+    this.streamController = controller;
+    try {
+      for await (const event of this.api.eventsStream(sessionId, {
+        after: this.state.cursor,
+        signal: controller.signal,
+      })) {
+        if (controller.signal.aborted || epoch !== this.contextEpoch || this.disposed) return;
+        this.handleEvent(sessionId, event);
+      }
+      if (controller.signal.aborted || epoch !== this.contextEpoch || this.disposed) return;
+      this.streamController = null;
+      this.scheduleReconnect(sessionId, epoch, 0);
+    } catch (error) {
+      if (controller.signal.aborted || epoch !== this.contextEpoch || this.disposed) return;
+      this.streamController = null;
+      if (isHostFailure(error)) {
+        this.set({ hostAvailable: false, hostMessage: error.message });
+      }
+      this.scheduleReconnect(sessionId, epoch, Math.min(attempt + 1, 4));
+    }
+  }
+
+  private ensureStream(sessionId: string, epoch: number): void {
+    if (this.disposed || epoch !== this.contextEpoch || this.state.loadingSession) return;
+    if (this.state.active.mode !== "session" || this.state.active.sessionId !== sessionId) return;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.streamController) return;
+    void this.runStream(sessionId, epoch, 0);
+  }
+
+  private handleEvent(sessionId: string, event: TurnEvent): void {
+    const patch: Partial<AppState> = { transcriptVersion: this.state.transcriptVersion + 1 };
+    if (typeof event.cursor === "string" && event.cursor.length > 0) {
+      const value = Number(event.cursor);
+      if (Number.isFinite(value)) {
+        if (value <= this.state.cursor) return;
+        patch.cursor = value;
+      }
+    }
+    applyTranscriptEvent(this.state.transcript, event);
+    if (
+      event.type === "turn.started" ||
+      event.type === "turn.blocked" ||
+      event.type === "turn.ended"
+    ) {
+      this.clearResumedMarker(sessionId);
+    }
+    const isActive = this.state.active.mode === "session" && this.state.active.sessionId === sessionId;
+    if (event.type === "turn.started") {
+      if (isActive) {
+        patch.sessionStatus = "running";
+        patch.blockedInfo = null;
+      }
+      const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, { status: "running" });
+      patch.sessions = merged.sessions;
+    } else if (event.type === "turn.blocked") {
+      const data = event.data ?? {};
+      const blocked: BlockedInfo = {
+        code: typeof data.code === "string" ? data.code : "blocked",
+        message: typeof data.message === "string" ? data.message : "",
+        retryable: data.retryable !== false,
+      };
+      if (isActive) {
+        patch.sessionStatus = "blocked";
+        patch.blockedInfo = blocked;
+      }
+      const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, { status: "blocked" });
+      patch.sessions = merged.sessions;
+    } else if (event.type === "turn.ended") {
+      const data = event.data ?? {};
+      const end = data.end && typeof data.end === "object" ? (data.end as Record<string, unknown>) : {};
+      const status =
+        end.status === "canceled" || end.status === "failed" ? end.status : "completed";
+      const turnId = typeof data.turn_id === "string" ? data.turn_id : event.turn_id ?? null;
+      const endedAt = event.ts ?? new Date().toISOString();
+      const lastTurn: LastTurnSummary | null = turnId ? { turnId, status, endedAt } : null;
+      const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, {
+        status: "idle",
+        lastTurn,
+      });
+      patch.sessions = merged.sessions;
+      if (isActive) {
+        patch.sessionStatus = "idle";
+        patch.blockedInfo = null;
+        if (status === "completed" && merged.updated) {
+          const marked = markSessionSeen(this.state.seenTurns, merged.updated);
+          if (marked !== this.state.seenTurns) {
+            saveSeenTurns(this.storage, marked);
+            patch.seenTurns = marked;
+          }
+        }
+      }
+    }
+    this.set(patch);
+  }
+
+  async selectSession(id: string): Promise<void> {
+    const summary = this.state.sessions.find((item) => item.session.id === id);
+    if (!summary) {
+      this.showToast("会话不存在", "error");
+      return;
+    }
+    this.contextEpoch += 1;
+    const epoch = this.contextEpoch;
+    this.stopStream();
+    this.pendingIdentity = null;
+    saveActiveSession(this.storage, id);
+    const seen = markWorkspaceSeen(this.state.seenTurns, this.state.sessions, summary.session.workingDirectory);
+    if (seen !== this.state.seenTurns) saveSeenTurns(this.storage, seen);
+    this.set({
+      active: { mode: "session", sessionId: id, cwd: summary.session.workingDirectory },
+      activeMeta: summary.session,
+      sessionStatus:
+        summary.status === "blocked" && this.resumedTurns[id] ? "running" : summary.status,
+      blockedInfo: null,
+      transcript: createTranscript(),
+      transcriptVersion: this.state.transcriptVersion + 1,
+      cursor: 0,
+      loadingSession: true,
+      submitting: false,
+      attachments: [],
+      composerText: "",
+      seenTurns: seen,
+    });
+    try {
+      const [detail, batch] = await Promise.all([
+        this.api.getSession(id),
+        this.api.getEvents(id, { after: 0 }),
+      ]);
+      if (this.disposed || epoch !== this.contextEpoch) return;
+      const transcript = createTranscript();
+      for (const event of batch.events ?? []) applyTranscriptEvent(transcript, event);
+      const cursor = maxCursor(0, batch);
+      let status = detail.status;
+      let blockedInfo = status === "blocked" ? getTurnBlockedInfo(transcript) : null;
+      const marker = this.resumedTurns[id];
+      if (marker) {
+        if (this.markerInvalidatedByEvents(id, batch.events ?? [])) {
+          // A newer block/end/start event invalidates the local resume override.
+        } else if (status === "blocked") {
+          markBlockedTurnRunning(transcript, marker.turnId);
+          status = "running";
+          blockedInfo = null;
+        } else if (status !== "unknown") {
+          this.clearResumedMarker(id);
+        }
+      }
+      let sessions = mergeSummaryFromDetail(this.state.sessions, detail);
+      if (status !== detail.status) {
+        sessions = sessions.map((item) =>
+          item.session.id === id ? { ...item, status } : item,
+        );
+      }
+      this.set({
+        active: { mode: "session", sessionId: id, cwd: detail.session.workingDirectory },
+        activeMeta: detail.session,
+        sessionStatus: status,
+        blockedInfo,
+        transcript,
+        transcriptVersion: this.state.transcriptVersion + 1,
+        cursor,
+        sessions,
+        loadingSession: false,
+        hostAvailable: detail.status === "unknown" ? false : this.state.hostAvailable,
+        hostMessage:
+          detail.status === "unknown" && !this.state.hostMessage
+            ? "无法获取会话快照"
+            : this.state.hostMessage,
+      });
+      this.ensureStream(id, epoch);
+    } catch (error) {
+      if (this.disposed || epoch !== this.contextEpoch) return;
+      if (isHostFailure(error)) {
+        this.set({
+          loadingSession: false,
+          hostAvailable: false,
+          hostMessage: error.message,
+        });
+        this.ensureStream(id, epoch);
+      } else {
+        this.set({ loadingSession: false });
+        this.showToast(errorText(error), "error");
+      }
+    }
+  }
+
+  async refreshSessions(): Promise<void> {
+    if (this.refreshInFlight || this.disposed) return;
+    this.refreshInFlight = true;
+    const previousIds = new Set(this.state.sessions.map((item) => item.session.id));
+    try {
+      let sessions = await this.api.listSessions();
+      if (this.disposed) return;
+      const activeId =
+        this.state.active.mode === "session" && this.state.active.sessionId
+          ? this.state.active.sessionId
+          : null;
+      if (activeId && !sessions.some((item) => item.session.id === activeId)) {
+        const currentActive = this.state.sessions.find((item) => item.session.id === activeId);
+        if (currentActive && !previousIds.has(activeId)) {
+          sessions = [currentActive, ...sessions];
+        }
+      }
+      this.syncResumedMarkers(sessions);
+      this.clearStaleResumedMarkers(sessions);
+      const pruned = pruneSeenTurns(this.state.seenTurns, sessions);
+      const patch: Partial<AppState> = { sessions };
+      if (pruned !== this.state.seenTurns) {
+        patch.seenTurns = pruned;
+        saveSeenTurns(this.storage, pruned);
+      }
+      let ensureStreamId: string | null = null;
+      if (activeId) {
+        let summary = sessions.find((item) => item.session.id === activeId);
+        if (!summary) {
+          if (previousIds.has(activeId)) {
+            this.refreshInFlight = false;
+            this.startNewDraft(this.defaultCwd(), { focus: false });
+            this.showToast("当前会话已不存在", "info");
+            return;
+          }
+        } else {
+          const activeMeta = this.state.activeMeta;
+          if (
+            summary.session.title !== activeMeta?.title ||
+            summary.session.workingDirectory !== activeMeta?.workingDirectory
+          ) {
+            patch.activeMeta = summary.session;
+            patch.active = {
+              mode: "session",
+              sessionId: activeId,
+              cwd: summary.session.workingDirectory,
+            };
+          }
+          const marker = this.resumedTurns[activeId];
+          let status = summary.status;
+          if (marker) {
+            if (status === "blocked") {
+              status = "running";
+              const nextSummary = { ...summary, status };
+              summary = nextSummary;
+              sessions = sessions.map((item) =>
+                item.session.id === activeId ? nextSummary : item,
+              );
+              patch.sessions = sessions;
+            } else if (status !== "unknown") {
+              this.clearResumedMarker(activeId);
+            }
+          }
+          if (status !== this.state.sessionStatus) {
+            patch.sessionStatus = status;
+          }
+          if (status !== "blocked") {
+            patch.blockedInfo = null;
+          } else if (!this.state.blockedInfo) {
+            patch.blockedInfo = getTurnBlockedInfo(this.state.transcript);
+          }
+          if (
+            summary.status !== "running" &&
+            summary.status !== "blocked" &&
+            summary.lastTurn?.status === "completed"
+          ) {
+            const marked = markSessionSeen(patch.seenTurns ?? this.state.seenTurns, summary);
+            if (marked !== (patch.seenTurns ?? this.state.seenTurns)) {
+              patch.seenTurns = marked;
+              saveSeenTurns(this.storage, marked);
+            }
+          }
+          if (status === "running" || status === "blocked") {
+            ensureStreamId = activeId;
+          }
+        }
+      }
+      this.set(patch);
+      if (ensureStreamId) this.ensureStream(ensureStreamId, this.contextEpoch);
+    } catch (error) {
+      if (this.disposed) return;
+      if (isHostFailure(error) && this.state.hostAvailable) {
+        this.set({ hostAvailable: false, hostMessage: error.message });
+      }
+    } finally {
+      this.refreshInFlight = false;
+    }
+  }
+
+  async refreshInfo(): Promise<void> {
+    if (this.infoInFlight || this.disposed) return;
+    this.infoInFlight = true;
+    try {
+      const info = await this.api.getInfo();
+      if (this.disposed) return;
+      const changed = this.applyInfo(info);
+      if (changed && this.state.hostAvailable) {
+        await this.refreshSessions();
+        if (this.state.active.mode === "session" && this.state.active.sessionId) {
+          this.ensureStream(this.state.active.sessionId, this.contextEpoch);
+        }
+      }
+    } catch (error) {
+      if (this.disposed) return;
+      if (isHostFailure(error) && this.state.hostAvailable) {
+        this.set({ hostAvailable: false, hostMessage: error.message });
+      }
+    } finally {
+      this.infoInFlight = false;
+    }
+  }
+
+  async resyncActiveSession(epoch: number): Promise<void> {
+    if (this.state.active.mode !== "session" || !this.state.active.sessionId) return;
+    const id = this.state.active.sessionId;
+    try {
+      const batch = await this.api.getEvents(id, { after: this.state.cursor });
+      if (this.disposed || epoch !== this.contextEpoch) return;
+      clearStreamingState(this.state.transcript);
+      for (const event of batch.events ?? []) applyTranscriptEvent(this.state.transcript, event);
+      const cursor = maxCursor(this.state.cursor, batch);
+      const detail = await this.api.getSession(id);
+      if (this.disposed || epoch !== this.contextEpoch) return;
+      let status = detail.status;
+      let blockedInfo = status === "blocked" ? getTurnBlockedInfo(this.state.transcript) : null;
+      const marker = this.resumedTurns[id];
+      if (marker) {
+        if (this.markerInvalidatedByEvents(id, batch.events ?? [])) {
+          // A newer block/end/start event invalidates the local resume override.
+        } else if (status === "blocked") {
+          markBlockedTurnRunning(this.state.transcript, marker.turnId);
+          status = "running";
+          blockedInfo = null;
+        } else if (status !== "unknown") {
+          this.clearResumedMarker(id);
+        }
+      }
+      let sessions = mergeSummaryFromDetail(this.state.sessions, detail);
+      if (status !== detail.status) {
+        sessions = sessions.map((item) =>
+          item.session.id === id ? { ...item, status } : item,
+        );
+      }
+      this.set({
+        activeMeta: detail.session,
+        active: { mode: "session", sessionId: id, cwd: detail.session.workingDirectory },
+        sessionStatus: status,
+        blockedInfo,
+        cursor,
+        sessions,
+        transcriptVersion: this.state.transcriptVersion + 1,
+      });
+      this.ensureStream(id, epoch);
+    } catch (error) {
+      if (this.disposed || epoch !== this.contextEpoch) return;
+      if (isHostFailure(error)) {
+        this.set({ hostAvailable: false, hostMessage: error.message });
+        this.ensureStream(id, epoch);
+      } else {
+        this.showToast(errorText(error), "error");
+      }
+    }
+  }
+
+  async restartHost(): Promise<void> {
+    if (this.state.hostRestarting || this.disposed) return;
+    this.set({ hostRestarting: true });
+    const epoch = this.contextEpoch;
+    try {
+      const info = await this.api.restartHost();
+      if (this.disposed) return;
+      this.applyInfo(info);
+      this.set({ hostRestarting: false });
+      this.showToast("hibo Host 已重启", "success");
+      await this.refreshSessions();
+      if (!this.disposed && epoch === this.contextEpoch && this.state.active.mode === "session") {
+        this.stopStream();
+        await this.resyncActiveSession(epoch);
+      }
+    } catch (error) {
+      if (this.disposed) return;
+      this.set({ hostRestarting: false });
+      this.showToast(errorText(error), "error");
+    }
+  }
+
+  private clientIdFor(sessionId: string, text: string, attachmentIds: string[]): string {
+    const key = `${sessionId}\u0000${text}\u0000${attachmentIds.join(",")}`;
+    if (this.pendingIdentity?.key === key) return this.pendingIdentity.clientId;
+    const clientId = crypto.randomUUID();
+    this.pendingIdentity = { key, clientId };
+    return clientId;
+  }
+
+  async submitMessage(): Promise<void> {
+    if (this.state.submitting || this.disposed) return;
+    if (this.state.sessionStatus === "blocked") return;
+    if (!this.state.hostAvailable) {
+      this.showToast("hibo Host 不可用，先重启 Host", "error");
+      return;
+    }
+    const text = this.state.composerText;
+    const ready = this.state.attachments.filter((item) => item.status === "ready");
+    if (this.state.attachments.some((item) => item.status === "uploading")) {
+      this.showToast("请等待附件上传完成", "info");
+      return;
+    }
+    if (this.state.attachments.some((item) => item.status === "error")) {
+      this.showToast("请先移除上传失败的附件", "error");
+      return;
+    }
+    if (!text.trim() && ready.length === 0) return;
+    const epoch = this.contextEpoch;
+    this.set({ submitting: true });
+    try {
+      let sessionId = this.state.active.sessionId;
+      if (this.state.active.mode === "draft") {
+        const meta = await this.api.createSession({
+          cwd: this.state.active.cwd,
+          title: autoTitle(text, ready),
+        });
+        if (this.disposed) return;
+        const sessions = this.state.sessions.some((item) => item.session.id === meta.id)
+          ? this.state.sessions
+          : [{ session: meta, status: "idle" as const, lastTurn: null }, ...this.state.sessions];
+        if (epoch !== this.contextEpoch) {
+          this.set({ sessions });
+          return;
+        }
+        saveActiveSession(this.storage, meta.id);
+        this.set({
+          sessions,
+          active: { mode: "session", sessionId: meta.id, cwd: meta.workingDirectory },
+          activeMeta: meta,
+          sessionStatus: "idle",
+          blockedInfo: null,
+          transcript: createTranscript(),
+          transcriptVersion: this.state.transcriptVersion + 1,
+          cursor: 0,
+          loadingSession: false,
+        });
+        sessionId = meta.id;
+        this.ensureStream(sessionId, epoch);
+      }
+      if (!sessionId) throw new Error("无法创建会话");
+      const attachmentIds = ready.map((item) => item.attachmentId).filter((item): item is string => Boolean(item));
+      const clientId = this.clientIdFor(sessionId, text, attachmentIds);
+      await this.api.submitMessage(sessionId, {
+        clientId,
+        text,
+        attachmentIds,
+        delivery: "steer",
+      });
+      if (this.disposed || epoch !== this.contextEpoch) return;
+      this.pendingIdentity = null;
+      const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, { status: "running" });
+      this.set({
+        sessions: merged.sessions,
+        sessionStatus: "running",
+        blockedInfo: null,
+        submitting: false,
+        composerText: "",
+        attachments: [],
+      });
+      this.ensureStream(sessionId, epoch);
+    } catch (error) {
+      if (this.disposed || epoch !== this.contextEpoch) return;
+      this.set({ submitting: false });
+      this.showToast(errorText(error), "error");
+      if (isHostFailure(error)) {
+        this.set({ hostAvailable: false, hostMessage: error.message });
+      }
+    }
+  }
+
+  async stopActive(): Promise<void> {
+    if (this.state.active.mode !== "session" || !this.state.active.sessionId) return;
+    try {
+      await this.api.cancelSession(this.state.active.sessionId);
+    } catch (error) {
+      this.showToast(errorText(error), "error");
+    }
+  }
+
+  async resumeBlocked(): Promise<void> {
+    if (this.state.active.mode !== "session" || !this.state.active.sessionId) return;
+    const sessionId = this.state.active.sessionId;
+    const epoch = this.contextEpoch;
+    const resumeCursor = this.state.cursor;
+    const blockedTurn = getLastBlockedTurn(this.state.transcript);
+    try {
+      const result = await this.api.resumeSession(sessionId);
+      if (this.disposed) return;
+      if (result?.accepted === false) {
+        this.showToast("hibo 未接受重试", "error");
+        return;
+      }
+      this.setResumedMarker(sessionId, {
+        turnId: blockedTurn?.turnId ?? null,
+        cursor: resumeCursor,
+      });
+      const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, { status: "running" });
+      const isCurrent =
+        epoch === this.contextEpoch &&
+        this.state.active.mode === "session" &&
+        this.state.active.sessionId === sessionId;
+      if (!isCurrent) {
+        this.set({ sessions: merged.sessions });
+        return;
+      }
+      const activated = markBlockedTurnRunning(this.state.transcript, blockedTurn?.turnId ?? null);
+      this.set({
+        sessions: merged.sessions,
+        sessionStatus: "running",
+        blockedInfo: null,
+        ...(activated ? { transcriptVersion: this.state.transcriptVersion + 1 } : {}),
+      });
+    } catch (error) {
+      if (this.disposed) return;
+      this.showToast(errorText(error), "error");
+    }
+  }
+
+  private updateAttachment(localId: string, patch: Partial<AttachmentDraft>): void {
+    this.set({
+      attachments: this.state.attachments.map((item) =>
+        item.localId === localId ? { ...item, ...patch } : item,
+      ),
+    });
+  }
+
+  addAttachments(files: File[]): void {
+    if (this.disposed) return;
+    const epoch = this.contextEpoch;
+    for (const file of files) {
+      const localId = crypto.randomUUID();
+      const item: AttachmentDraft = {
+        localId,
+        name: file.name || "attachment",
+        size: file.size,
+        mediaType: file.type || "application/octet-stream",
+        status: "uploading",
+        attachmentId: null,
+        error: null,
+      };
+      this.set({ attachments: [...this.state.attachments, item] });
+      void this.api
+        .uploadAttachment(file)
+        .then((record) => {
+          if (this.disposed || epoch !== this.contextEpoch) return;
+          this.updateAttachment(localId, {
+            status: "ready",
+            attachmentId: record.attachment_id,
+            size: typeof record.size === "number" ? record.size : item.size,
+          });
+        })
+        .catch((error) => {
+          if (this.disposed || epoch !== this.contextEpoch) return;
+          this.updateAttachment(localId, { status: "error", error: errorText(error) });
+          this.showToast(`附件上传失败：${errorText(error)}`, "error");
+        });
+    }
+  }
+
+  removeAttachment(localId: string): void {
+    this.set({ attachments: this.state.attachments.filter((item) => item.localId !== localId) });
+  }
+
+  async renameSession(id: string): Promise<void> {
+    const summary = this.state.sessions.find((item) => item.session.id === id);
+    if (!summary) return;
+    const title = await this.askPrompt({
+      title: "重命名会话",
+      label: "标题",
+      value: summary.session.title,
+      confirmLabel: "保存",
+      validate(value) {
+        if (!value) return "标题不能为空";
+        if (Array.from(value).length > 200) return "标题不能超过 200 个字符";
+        return null;
+      },
+    });
+    if (!title || title === summary.session.title || this.disposed) return;
+    try {
+      const meta = await this.api.renameSession(id, title);
+      if (this.disposed) return;
+      const sessions = this.state.sessions.map((item) =>
+        item.session.id === id ? { ...item, session: meta } : item,
+      );
+      const patch: Partial<AppState> = { sessions };
+      if (this.state.active.mode === "session" && this.state.active.sessionId === id) {
+        patch.activeMeta = meta;
+        patch.active = { mode: "session", sessionId: id, cwd: meta.workingDirectory };
+      }
+      this.set(patch);
+    } catch (error) {
+      this.showToast(errorText(error), "error");
+    }
+  }
+
+  async deleteSession(id: string): Promise<void> {
+    const summary = this.state.sessions.find((item) => item.session.id === id);
+    if (!summary) return;
+    const confirmed = await this.askConfirm({
+      title: "删除会话",
+      message: `删除「${summary.session.title}」？\n\n将先取消在途 Turn，再清理该会话的执行数据。共享记忆和工作目录文件不会删除。`,
+      confirmLabel: "删除",
+      cancelLabel: "取消",
+      danger: true,
+    });
+    if (!confirmed || this.disposed) return;
+    try {
+      await this.api.deleteSession(id);
+      if (this.disposed) return;
+      const sessions = this.state.sessions.filter((item) => item.session.id !== id);
+      const seenTurns = pruneSeenTurns(this.state.seenTurns, sessions);
+      saveSeenTurns(this.storage, seenTurns);
+      this.syncResumedMarkers(sessions);
+      if (this.state.active.mode === "session" && this.state.active.sessionId === id) {
+        this.set({ sessions, seenTurns });
+        this.startNewDraft(this.defaultCwd(), { focus: false });
+      } else {
+        this.set({ sessions, seenTurns });
+      }
+      this.showToast("会话已删除", "success");
+    } catch (error) {
+      this.showToast(errorText(error), "error");
+    }
+  }
+
+  async addWorkspace(): Promise<void> {
+    const value = await this.askPrompt({
+      title: "添加工作区",
+      label: "工作区路径",
+      value: "",
+      placeholder: "D:\\projects\\my-app",
+      hint: "输入已存在的绝对路径。之后在该工作区新建会话时，会作为工具的工作目录。",
+      confirmLabel: "添加",
+      mono: true,
+      validate(input) {
+        if (!input) return "路径不能为空";
+        if (!isAbsolutePath(input)) return "请输入绝对路径";
+        return null;
+      },
+    });
+    if (!value || this.disposed) return;
+    const normalized = normalizePath(value);
+    const key = pathKey(normalized);
+    const defaultKey = this.state.info?.defaultWorkspace
+      ? pathKey(this.state.info.defaultWorkspace)
+      : null;
+    const exists =
+      key === defaultKey ||
+      this.state.extraWorkspaces.some((item) => pathKey(item) === key) ||
+      this.state.sessions.some((item) => pathKey(item.session.workingDirectory) === key);
+    if (exists) {
+      this.showToast("该工作区已存在", "info");
+      return;
+    }
+    const extraWorkspaces = [...this.state.extraWorkspaces, normalized];
+    saveExtraWorkspaces(this.storage, extraWorkspaces);
+    this.set({ extraWorkspaces });
+  }
+
+  private startPolling(): void {
+    this.stopPolling();
+    this.pollTimer = setInterval(() => {
+      if (!document.hidden) void this.refreshSessions();
+    }, 3000);
+    this.infoTimer = setInterval(() => {
+      if (!document.hidden) void this.refreshInfo();
+    }, 8000);
+    document.addEventListener("visibilitychange", this.visibilityHandler);
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer !== null) clearInterval(this.pollTimer);
+    if (this.infoTimer !== null) clearInterval(this.infoTimer);
+    this.pollTimer = null;
+    this.infoTimer = null;
+    document.removeEventListener("visibilitychange", this.visibilityHandler);
+  }
+
+  async init(): Promise<void> {
+    if (this.initializing) return;
+    this.initializing = true;
+    this.set({ extraWorkspaces: loadExtraWorkspaces(this.storage) });
+    const storedSeen = loadSeenTurns(this.storage);
+    const storedResumed = loadResumedTurns(this.storage);
+    try {
+      const [info, sessions] = await Promise.all([this.api.getInfo(), this.api.listSessions()]);
+      if (this.disposed) return;
+      const running = info?.host?.status === "running";
+      const seenTurns =
+        storedSeen === null ? baselineSeenTurns(sessions) : pruneSeenTurns(storedSeen, sessions);
+      saveSeenTurns(this.storage, seenTurns);
+      this.resumedTurns = pruneResumedTurns(storedResumed, sessions);
+      saveResumedTurns(this.storage, this.resumedTurns);
+      this.set({
+        info,
+        hostAvailable: running,
+        hostMessage: running ? "" : info?.host?.message ?? "无法连接 hibo Host",
+        sessions,
+        seenTurns,
+      });
+      const savedId = loadActiveSession(this.storage);
+      if (savedId && sessions.some((item) => item.session.id === savedId)) {
+        await this.selectSession(savedId);
+      } else {
+        this.startNewDraft(info.defaultWorkspace ?? "", { focus: false });
+      }
+      if (this.disposed) return;
+      this.set({ ready: true });
+      this.startPolling();
+    } catch (error) {
+      this.set({ fatalError: errorText(error), ready: true });
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.contextEpoch += 1;
+    this.stopStream();
+    this.stopPolling();
+    for (const timer of this.toastTimers.values()) clearTimeout(timer);
+    this.toastTimers.clear();
+    if (this.dialogResolver) {
+      const resolver = this.dialogResolver;
+      this.dialogResolver = null;
+      resolver(null);
+    }
+    this.listeners.clear();
+  }
+}
+
+export type { PromptOptions, ConfirmOptions };

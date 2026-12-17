@@ -94,6 +94,57 @@ test("health is public and /v1 requires the service bearer token", async () => {
   assert.equal(unknownQuery.body.error.code, "invalid_request");
 });
 
+test("web UI serves injected boot config and built assets without auth", async () => {
+  const page = await fetch(`${baseUrl}/`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-type"), /^text\/html/);
+  assert.equal(page.headers.get("cache-control"), "no-store");
+  assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+  const html = await page.text();
+  assert.equal(html.includes("__HIPS_BOOT_JSON__"), false);
+  const bootMatch = /window\.__HIPS_BOOT__ = (\{.*?\});/.exec(html);
+  assert.ok(bootMatch, "index must embed the boot script");
+  assert.deepEqual(JSON.parse(bootMatch[1]), { token, version: "0.1.0", protocol: 1 });
+
+  const jsPath = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
+  const cssPath = /href="(\/assets\/[^"]+\.css)"/.exec(html)?.[1];
+  assert.ok(jsPath, "index must reference the built JS bundle");
+  assert.ok(cssPath, "index must reference the built CSS bundle");
+  const js = await fetch(`${baseUrl}${jsPath}`);
+  assert.equal(js.status, 200);
+  assert.match(js.headers.get("content-type"), /^text\/javascript/);
+  assert.ok((await js.text()).length > 1000);
+  const css = await fetch(`${baseUrl}${cssPath}`);
+  assert.equal(css.status, 200);
+  assert.match(css.headers.get("content-type"), /^text\/css/);
+  const icon = await fetch(`${baseUrl}/hibo-icon.png`);
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get("content-type"), "image/png");
+  assert.ok((await icon.arrayBuffer()).byteLength > 1000);
+  const indexAlias = await fetch(`${baseUrl}/index.html`);
+  assert.equal(indexAlias.status, 200);
+  assert.equal((await indexAlias.text()).includes("__HIPS_BOOT_JSON__"), false);
+
+  const missingAsset = await fetch(`${baseUrl}/assets/missing.js`);
+  assert.equal(missingAsset.status, 404);
+  assert.equal((await missingAsset.json()).error.code, "not_found");
+  const badQuery = await fetch(`${baseUrl}/?v=1`);
+  assert.equal(badQuery.status, 400);
+  assert.equal((await badQuery.json()).error.code, "invalid_request");
+  const traversal = await fetch(`${baseUrl}/assets/%2e%2e%2findex.html`);
+  assert.equal(traversal.status, 400);
+  assert.equal((await traversal.json()).error.code, "invalid_request");
+
+  const postNoAuth = await fetch(`${baseUrl}/`, { method: "POST" });
+  assert.equal(postNoAuth.status, 401);
+  const postAuth = await fetch(`${baseUrl}/`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(postAuth.status, 405);
+  assert.equal((await postAuth.json()).error.code, "method_not_allowed");
+});
+
 test("sessions support validated create, detail, list, rename and idempotent delete", async () => {
   const customDir = path.join(profile.dir, "custom");
   fs.mkdirSync(customDir);
@@ -124,7 +175,9 @@ test("sessions support validated create, detail, list, rename and idempotent del
 
   const list = await apiRequest(baseUrl, token, "GET", "/v1/sessions");
   assert.equal(list.status, 200);
-  assert.ok(list.body.sessions.some((item) => item.session.id === session.id));
+  const listedSession = list.body.sessions.find((item) => item.session.id === session.id);
+  assert.ok(listedSession);
+  assert.equal(listedSession.lastTurn, null);
 
   const renamed = await apiRequest(baseUrl, token, "PATCH", `/v1/sessions/${session.id}`, {
     title: " 新标题 ",
@@ -190,6 +243,30 @@ test("messages validate input, upload attachments, replay JSON events, and strea
   assert.equal(attachment.media_type, "text/plain");
   assert.equal(attachment.size, "attachment-body".length);
 
+  const encodedUpload = await fetch(`${baseUrl}/v1/attachments`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-File-Name": encodeURIComponent("notes 1.txt"),
+      "X-File-Name-Encoding": "uri-component",
+    },
+    body: "encoded attachment",
+  });
+  assert.equal(encodedUpload.status, 201);
+  assert.equal((await encodedUpload.json()).name, "notes 1.txt");
+  const literalUpload = await fetch(`${baseUrl}/v1/attachments`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "text/plain",
+      "X-File-Name": "a%20b.txt",
+    },
+    body: "literal",
+  });
+  assert.equal(literalUpload.status, 201);
+  assert.equal((await literalUpload.json()).name, "a%20b.txt");
+
   const emptyUpload = await fetch(`${baseUrl}/v1/attachments`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
@@ -238,6 +315,37 @@ test("messages validate input, upload attachments, replay JSON events, and strea
   });
   assert.equal(ok.status, 202);
   await waitIdle(session.id);
+  const completedList = await apiRequest(baseUrl, token, "GET", "/v1/sessions");
+  const completedSummary = completedList.body.sessions.find(
+    (item) => item.session.id === session.id,
+  );
+  assert.equal(completedSummary.lastTurn.status, "completed");
+  assert.equal(typeof completedSummary.lastTurn.turnId, "string");
+  assert.equal(typeof completedSummary.lastTurn.endedAt, "string");
+
+  const slowSubmitted = await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/messages`, {
+    clientId: "attach-slow-3",
+    text: "SLOW",
+    delivery: "steer",
+  });
+  assert.equal(slowSubmitted.status, 202);
+  await waitFor(async () => {
+    const detail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+    return detail.body.status === "running";
+  }, 5_000, 50);
+  const runningList = await apiRequest(baseUrl, token, "GET", "/v1/sessions");
+  const runningSummary = runningList.body.sessions.find((item) => item.session.id === session.id);
+  assert.equal(runningSummary.status, "running");
+  assert.equal(runningSummary.lastTurn.turnId, completedSummary.lastTurn.turnId);
+  assert.equal(runningSummary.lastTurn.status, "completed");
+  assert.equal(
+    (await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/cancel`, {})).status,
+    202,
+  );
+  await waitFor(async () => {
+    const detail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+    return detail.body.status === "idle";
+  }, 5_000, 50);
 
   const replay = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=0`);
   assert.equal(replay.status, 200);
@@ -354,6 +462,12 @@ test("host restart rejects busy sessions and succeeds once idle", async () => {
   const events = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=0`);
   const ended = events.body.events.find((event) => event.type === "turn.ended");
   assert.equal(ended.data.end.status, "canceled");
+  const canceledList = await apiRequest(baseUrl, token, "GET", "/v1/sessions");
+  const canceledSummary = canceledList.body.sessions.find(
+    (item) => item.session.id === session.id,
+  );
+  assert.equal(canceledSummary.lastTurn.status, "canceled");
+  assert.equal(canceledSummary.lastTurn.turnId, ended.data.turn_id ?? ended.turn_id);
   await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
 });
 
@@ -394,6 +508,9 @@ test("blocked turns expose blocked status, reject restart, and resume", async ()
   }, 10_000, 50);
   const finalDetail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
   assert.equal(finalDetail.body.snapshot.turns.at(-1).final_text, "恢复成功");
+  const resumedList = await apiRequest(baseUrl, token, "GET", "/v1/sessions");
+  const resumedSummary = resumedList.body.sessions.find((item) => item.session.id === session.id);
+  assert.equal(resumedSummary.lastTurn.status, "completed");
   const finalEvents = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=0`);
   assert.ok(finalEvents.body.events.some((event) => event.type === "turn.blocked"));
   assert.ok(finalEvents.body.events.some((event) => event.type === "turn.ended"));
@@ -413,6 +530,12 @@ test("host unavailability maps to 503 host_unavailable and restart recovers", as
   assert.equal(detail.status, 200);
   assert.equal(detail.body.status, "unknown");
   assert.equal(detail.body.snapshot, null);
+  const unavailableList = await apiRequest(baseUrl, token, "GET", "/v1/sessions");
+  const unavailableSummary = unavailableList.body.sessions.find(
+    (item) => item.session.id === session.id,
+  );
+  assert.equal(unavailableSummary.status, "unknown");
+  assert.equal(unavailableSummary.lastTurn, null);
 
   const submit = await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/messages`, {
     clientId: "down-1",

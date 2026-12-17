@@ -14,6 +14,7 @@ import {
 } from "../shared/protocol.js";
 import type { AgentService } from "./agent-service.js";
 import type { HostManager } from "./host-manager.js";
+import { createWebStatic, type WebStaticApp } from "./web-static.js";
 
 const JSON_BODY_LIMIT = 1024 * 1024;
 const ATTACHMENT_BODY_LIMIT = 32 * 1024 * 1024;
@@ -25,6 +26,11 @@ export interface ApiServerOptions {
   hostManager: HostManager;
   logger: Logger;
   requestShutdown: () => void;
+  webRoot?: string;
+}
+
+interface ApiContext extends ApiServerOptions {
+  web: WebStaticApp;
 }
 
 export interface ApiServerHandle {
@@ -310,10 +316,18 @@ async function handleEvents(
   }
 }
 
+function decodeFileName(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  options: ApiServerOptions,
+  options: ApiContext,
 ): Promise<void> {
   const method = (req.method ?? "GET").toUpperCase();
   let url: URL;
@@ -330,11 +344,20 @@ async function handleRequest(
     return;
   }
 
+  if (method === "GET" && options.web.matches(pathname)) {
+    rejectUnknownQuery(url, []);
+    await options.web.serve(res, pathname);
+    return;
+  }
+
   if (!authorized(req.headers.authorization, options.token)) {
     throw AppError.unauthorized();
   }
 
   if (pathname === "/health") {
+    throw AppError.methodNotAllowed("只支持 GET");
+  }
+  if (options.web.matches(pathname)) {
     throw AppError.methodNotAllowed("只支持 GET");
   }
 
@@ -363,7 +386,14 @@ async function handleRequest(
     const bytes = await readBody(req, ATTACHMENT_BODY_LIMIT);
     if (bytes.length === 0) throw AppError.invalidRequest("附件内容不能为空");
     const rawName = req.headers["x-file-name"];
-    const name = (Array.isArray(rawName) ? rawName[0] : rawName)?.trim() || "attachment";
+    const trimmedName = (Array.isArray(rawName) ? rawName[0] : rawName)?.trim();
+    const rawEncoding = req.headers["x-file-name-encoding"];
+    const encoding = (Array.isArray(rawEncoding) ? rawEncoding[0] : rawEncoding)?.trim().toLowerCase();
+    const name = trimmedName
+      ? encoding === "uri-component"
+        ? decodeFileName(trimmedName)
+        : trimmedName
+      : "attachment";
     const rawType = req.headers["content-type"];
     const contentType = (Array.isArray(rawType) ? rawType[0] : rawType) ?? "";
     const mediaType = contentType.split(";")[0]?.trim() || "application/octet-stream";
@@ -503,9 +533,16 @@ function logAndSendError(
 }
 
 export async function startApiServer(options: ApiServerOptions): Promise<ApiServerHandle> {
+  const context: ApiContext = {
+    ...options,
+    web: createWebStatic({
+      root: options.webRoot,
+      boot: { token: options.token, version: SERVICE_VERSION, protocol: SERVICE_PROTOCOL },
+    }),
+  };
   const server = http.createServer((req, res) => {
-    void handleRequest(req, res, options).catch((error: unknown) => {
-      logAndSendError(req, res, error, options.logger);
+    void handleRequest(req, res, context).catch((error: unknown) => {
+      logAndSendError(req, res, error, context.logger);
     });
   });
   server.requestTimeout = 0;

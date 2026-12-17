@@ -1,0 +1,312 @@
+.composer-wrap {
+  flex: none;
+  padding: 4px 24px 16px;
+}
+
+.composer {
+  max-width: 660px;
+  margin: 0 auto;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: var(--radius-panel);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 12px rgba(0, 0, 0, 0.04);
+  padding: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.composer:focus-within {
+  border-color: rgba(65, 118, 230, 0.55);
+  box-shadow: 0 2px 8px rgba(65, 118, 230, 0.1);
+}
+
+.composer.disabled {
+  background: #f9fafb;
+  box-shadow: none;
+}
+
+.composer-input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  min-height: 44px;
+  max-height: 140px;
+  padding: 4px 12px 0 14px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 24px;
+  color: var(--ink);
+  overflow-y: auto;
+}
+
+.app[data-view="draft"] .composer-input {
+  min-height: 52px;
+}
+
+.composer-input::placeholder {
+  color: var(--faint);
+}
+
+.composer.disabled .composer-input::placeholder {
+  color: var(--faint);
+}
+
+.composer-input:disabled {
+  cursor: default;
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 4px 0 7px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #f9fafb;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.attachment-chip svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  flex: none;
+}
+
+.attachment-chip .attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip .attachment-size {
+  color: var(--faint);
+  font-size: 10.5px;
+  flex: none;
+}
+
+.attachment-chip .attachment-remove {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.attachment-chip .attachment-remove:hover {
+  background: #eceef1;
+  color: var(--ink);
+}
+
+.attachment-chip .attachment-remove svg {
+  width: 12px;
+  height: 12px;
+}
+
+.attachment-chip.error {
+  border-color: var(--red-line);
+  background: var(--red-soft);
+  color: var(--red-ink);
+}
+
+.attachment-chip.uploading .spinner-dot {
+  width: 11px;
+  height: 11px;
+  border-width: 1.3px;
+}
+
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 8px 8px;
+  min-width: 0;
+}
+
+.composer-tool.circle-add {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: #f5f6f7;
+  color: var(--ink);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.composer-tool.circle-add:hover {
+  background: #ebedf0;
+  color: var(--ink);
+}
+
+.composer-tool.circle-add:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.composer-tool.circle-add svg {
+  width: 14px;
+  height: 14px;
+}
+
+.composer-file-input {
+  display: none;
+}
+
+.ctrl-chip {
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.ctrl-chip:hover {
+  background: rgba(38, 49, 72, 0.06);
+  color: var(--ink);
+}
+
+.ctrl-chip svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ink-2);
+  flex: none;
+}
+
+.ctrl-chip svg.chev {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  margin-left: -2px;
+}
+
+.ctrl-chip .workspace-label {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-spacer {
+  flex: 1;
+  min-width: 0;
+}
+
+.model-chip {
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.model-chip:hover {
+  background: rgba(38, 49, 72, 0.06);
+  color: var(--ink);
+}
+
+.model-chip span {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-chip svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.send-circle {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex: none;
+  border: 0;
+  background: var(--blue);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  transition: background 0.1s ease, opacity 0.15s ease;
+}
+
+.send-circle:hover:not(:disabled) {
+  background: var(--blue-strong);
+}
+
+.send-circle:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.send-circle svg {
+  width: 16px;
+  height: 16px;
+}
+
+.composer.disabled .ctrl-chip,
+.composer.disabled .model-chip,
+.composer.disabled .circle-add {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+@media (max-width: 1000px) {
+  .composer-wrap {
+    padding: 4px 18px 12px;
+  }
+}
+
+@media (max-width: 620px) {
+  .composer-bar {
+    gap: 6px;
+  }
+
+  .ctrl-chip {
+    padding: 0 4px;
+  }
+
+  .ctrl-chip .workspace-label {
+    max-width: 96px;
+  }
+}

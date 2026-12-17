@@ -47,6 +47,21 @@ test("complete local agent flow: tools, shared memory, concurrency, cancel, rest
   assert.equal(initialSessions.body.sessions.length, 1);
   const firstSessionId = initialSessions.body.sessions[0].session.id;
   assert.equal(initialSessions.body.sessions[0].status, "idle");
+  assert.equal(initialSessions.body.sessions[0].lastTurn.status, "completed");
+
+  // 1b. Web UI is served by the same local service with the injected boot token.
+  const webBase = `http://127.0.0.1:${ready.discovery.port}`;
+  const webPage = await fetch(`${webBase}/`);
+  assert.equal(webPage.status, 200);
+  const webHtml = await webPage.text();
+  const bootMatch = /window\.__HIPS_BOOT__ = (\{.*?\});/.exec(webHtml);
+  assert.ok(bootMatch, "web page must contain boot config");
+  assert.equal(JSON.parse(bootMatch[1]).token, ready.discovery.token);
+  const scriptPath = /src="(\/assets\/[^"]+\.js)"/.exec(webHtml)?.[1];
+  assert.ok(scriptPath, "web page must reference built JS");
+  const scriptResponse = await fetch(`${webBase}${scriptPath}`);
+  assert.equal(scriptResponse.status, 200);
+  assert.match(scriptResponse.headers.get("content-type"), /^text\/javascript/);
 
   // 2. Built-in hibo tool call.
   fs.writeFileSync(path.join(workspace, "hello.txt"), "hello-from-file\n", "utf8");

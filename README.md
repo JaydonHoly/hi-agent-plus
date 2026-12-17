@@ -1,12 +1,12 @@
 # hi-agent-plus
 
-基于 `hibo@0.1.0` 的单机通用智能体：本地服务 + CLI。
+基于 `hibo@0.1.0` 的单机通用智能体：本地服务、CLI 与 Web 页面。
 
-当前阶段只实现本地服务底座与 CLI。Web 页面尚未实现。
+Web 前端使用 React + Vite。本地服务托管构建后的页面，浏览器通过同一服务的 HTTP/SSE API 工作。
 
 ## 环境要求
 
-- Node.js 22 及以上。
+- Node.js 22.18 及以上。
 - Windows x64 或 Linux x64。
 - 用户级 npm 配置中有公司 Nexus 仓库的认证 token：
 
@@ -14,7 +14,7 @@
 //nexus.bjgongruan.com/repository/npm-hosted/:_authToken=<token>
 ```
 
-`hibo`、`hibo-win32-x64`、`hibo-linux-x64` 在 `package.json` 中来自公司 Nexus 的 tarball 地址。`typescript`、`@types/node` 从默认 npm registry 安装。
+`hibo`、`hibo-win32-x64`、`hibo-linux-x64` 在 `package.json` 中来自公司 Nexus 的 tarball 地址。`react`、`react-dom`、`vite`、TypeScript 等从默认 npm registry 安装。
 
 ## 安装与构建
 
@@ -23,7 +23,7 @@ npm install
 npm run build
 ```
 
-构建产物在 `dist/`。可以用 `npm link` 注册全局 `hips` 命令，或直接调用 `node dist/cli/main.js`。
+构建产物在 `dist/` 与 `web-dist/`：`dist/` 包含本地服务和 CLI，`web-dist/` 包含 Web 页面与静态资源。可以用 `npm link` 注册全局 `hips` 命令，或直接调用 `node dist/cli/main.js`。
 
 ## 快速开始
 
@@ -44,21 +44,56 @@ hips chat
 # 4. 查看会话
 hips sessions
 
-# 5. 前台启动本地服务（可选）
+# 5. 前台启动本地服务，同时提供 Web 页面
 hips serve
+# 终端输出 http://127.0.0.1:<port>，在浏览器打开即可
 
 # 6. 停止后台本地服务及其 hibo Host
 hips stop
 ```
 
+`hips run` 自动拉起的后台服务同样提供 Web 页面。端口读取 `<home>/run/service.json` 的 `port`。页面 URL 只需 `http://127.0.0.1:<port>`，服务会把当前服务 token 注入页面。
+
 `hips init` 写入唯一 `config.toml`。配置含明文 `api_key`，不要提交到版本库。修改模型、提示词、工具权限或 `skills/` 后，执行 `hips restart` 使唯一 hibo Host 重新加载。
+
+## Web 页面
+
+- 左侧只保留工作区列表。鼠标悬停工作区时右侧浮出会话菜单，顶部固定“新建会话”，会话列表超过高度后滚动。
+- 新建会话不需要先命名。在输入框发送第一条消息时，会话标题由该消息或附件名自动生成。
+- 会话列表支持悬停“…”菜单重命名和删除。删除会先取消在途 Turn，再清理该会话执行数据；共享记忆与工作目录文件保留。
+- 工作区图标外圈显示状态环：存在运行中会话时蓝色呼吸；存在阻塞会话时黄色；后台会话完成且未查看时绿色；查看工作区或会话后清除已完成提示。`prefers-reduced-motion` 下关闭呼吸动画。
+- 对话区按 hibo 事件投影用户消息、流式回复、工具调用/结果、阻塞、取消与失败。SSE 断线后用 cursor 重连并重建投影。
+- 输入框支持附件、Enter 发送、Shift+Enter 换行。单按钮在发送与停止之间切换；运行中且有输入时按钮变为发送以插话。
+- 阻塞时显示重试与取消横幅。重试成功后回到运行态，直到 Turn 结束前不会被轮询中残留的 `blocked` 状态覆盖；页面刷新后仍保持运行态。Host 不可用时显示重启横幅。
+- 输入框的权限、工作区、模型按钮显示当前值，点击给出说明。修改模型仍通过 `config.toml` 与 `hips restart`。工作区通过左上角添加按钮登记本机绝对路径；在下拉菜单中新建会话即可使用该目录。
+
+前端源码结构：
+
+```text
+web/
+├── index.html                   # Vite 入口与启动占位符
+├── public/hibo-icon.png         # 产品图标
+└── src/
+    ├── main.tsx                 # React 挂载与样式入口
+    ├── App.tsx                  # 页面布局与控制器绑定
+    ├── types.ts                 # API 与界面类型
+    ├── api/client.ts            # HTTP/SSE 客户端
+    ├── app/AgentController.ts   # 浏览器状态与交互编排
+    ├── core/                    # 纯逻辑：工作区状态、事件投影、格式化、图标
+    ├── components/
+    │   ├── Sidebar/             # 工作区与会话侧栏
+    │   ├── Conversation/        # 标题、消息、工具过程、横幅
+    │   ├── Composer/            # 输入框、附件、发送/停止
+    │   └── Overlays/            # 对话框与提示
+    └── styles/                  # 按区域拆分的样式
+```
 
 ## 命令
 
 | 命令 | 说明 |
 | --- | --- |
 | `hips init` | 创建 `.hips` 目录布局并写入模型配置 |
-| `hips serve` | 前台启动本地服务 |
+| `hips serve` | 前台启动本地服务并托管 Web 页面 |
 | `hips run <text...>` | 提交一次任务，流式输出助手文本 |
 | `hips chat` | 交互式多轮会话 |
 | `hips sessions` | 列出会话 |
@@ -110,5 +145,6 @@ npm test
 
 - 只监听 `127.0.0.1`。本机单用户使用。
 - 不做模型协议适配、自定义工具和 hibo 源码改动。
-- Web 前端未实现。
+- Web 页面只面向当前本地服务，不支持远程访问或多用户协作。浏览器本地偏好（活动会话、额外工作区、已读 Turn ID、阻塞重试标记）按服务 origin 存在 `localStorage`；服务重启后端口变化，这些偏好不保留，会话与共享记忆仍保留。
+- Web 不提供权限、模型、工作区的下拉选择器。权限固定为完全权限；模型由 `config.toml` 决定；工作区切换通过侧栏新建会话完成。
 - `hibo@0.1.0` 平台包只支持 win32-x64 与 linux-x64。

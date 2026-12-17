@@ -11,6 +11,14 @@ export type Delivery = (typeof DELIVERIES)[number];
 
 export type SessionStatus = "idle" | "running" | "blocked" | "unknown";
 
+export type TurnOutcome = "completed" | "canceled" | "failed";
+
+export interface LastTurnSummary {
+  turnId: string;
+  status: TurnOutcome;
+  endedAt: string;
+}
+
 export interface SessionMeta {
   schemaVersion: 1;
   id: string;
@@ -23,6 +31,7 @@ export interface SessionMeta {
 export interface SessionSummary {
   session: SessionMeta;
   status: SessionStatus;
+  lastTurn: LastTurnSummary | null;
 }
 
 export interface SessionDetail {

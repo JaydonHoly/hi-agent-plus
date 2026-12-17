@@ -8,7 +8,7 @@
 
 - 服务只监听 `127.0.0.1` 的随机端口。
 - 端口和 token 写入 `<home>/run/service.json`。`<home>/run/service.lock` 记录当前实例的 `pid` 与 `token`，用于实例记录和清理所有权校验。单实例准入由操作系统级命名管道（Windows）或抽象 Unix socket（Linux）保证。
-- 除 `GET /health` 外，所有请求都要求 `Authorization: Bearer <token>`。
+- 除 `GET /health` 和以下静态 Web 入口外，所有请求都要求 `Authorization: Bearer <token>`。
 - 不返回 CORS 头。
 - JSON 请求体上限为 1 MiB。附件上传上限为 32 MiB。超过上限返回 `413 payload_too_large`。
 
@@ -68,6 +68,24 @@ hibo 错误映射：
 
 ## 4. 接口
 
+### Web 静态入口
+
+本地服务从构建产物 `web-dist/` 提供以下只读路径。它们不要求 Bearer token，只接受 `GET`，且不接受查询参数。
+
+- `GET /` 与 `GET /index.html`：返回 Web 页面。服务把启动配置注入页面：
+
+```html
+<script>window.__HIPS_BOOT__ = {"token":"<service token>","version":"0.1.0","protocol":1};</script>
+```
+
+  JSON 中的 `<`、`>`、`&`、U+2028、U+2029 做转义。响应头包含 `Cache-Control: no-store`。
+- `GET /assets/*`：Vite 构建的脚本与样式资源。
+- `GET /hibo-icon.png`：页面图标。
+
+静态响应带 `X-Content-Type-Options: nosniff`。缺失资源返回 `404 not_found`。非 `GET` 请求先鉴权：未认证返回 `401 unauthorized`，认证后返回 `405 method_not_allowed`。静态路径解码后不得包含 `.`、`..`、斜杠或 NUL；非法路径返回 `400 invalid_request`。
+
+页面只通过回环地址提供。页面内嵌服务 token，与 `run/service.json` 中的 token 等价。
+
 ### `GET /health`
 
 无需认证。
@@ -104,7 +122,19 @@ Host 不可用时 `host` 为：
 
 ### `GET /v1/sessions`
 
-返回 `{ "sessions": [{ "session": SessionMeta, "status": SessionStatus }] }`。
+返回 `{ "sessions": [{ "session": SessionMeta, "status": SessionStatus, "lastTurn": LastTurnSummary | null }] }`。
+
+`lastTurn` 是会话快照中最近一个已结束的 Turn：
+
+```json
+{
+  "turnId": "t_xxx",
+  "status": "completed",
+  "endedAt": "2026-12-17T03:00:01.000Z"
+}
+```
+
+`status` 取值为 `completed`、`canceled` 或 `failed`。运行中的 Turn 不计入；没有已结束 Turn 或 Host 不可用时，`lastTurn` 为 `null`。该字段始终出现在响应中，从快照派生，不单独持久化。
 
 `SessionStatus` 取值：
 
@@ -257,6 +287,7 @@ data: {"v":1,"type":"...","ts":"...","cursor":"1","turn_id":"...","data":{}}
 
 - `Content-Type`：媒体类型。缺省 `application/octet-stream`。
 - `X-File-Name`：显示名。缺省 `attachment`。文件名为空时使用 `attachment`。
+- `X-File-Name-Encoding`：可选。值为 `uri-component` 时，把 `X-File-Name` 按 `encodeURIComponent` 的结果解码为 UTF-8 显示名。非法转义保留原字符串。缺省或取其他值时，`X-File-Name` 原样作为显示名。该头用于浏览器发送非 ASCII 文件名。
 
 请求体是原始字节。上限 32 MiB。非空请求体必填。返回 `201`：
 
@@ -295,6 +326,7 @@ data: {"v":1,"type":"...","ts":"...","cursor":"1","turn_id":"...","data":{}}
 
 - `{id}` 解码后必须匹配 `^[A-Za-z0-9_-]{1,128}$`。否则返回 `400 invalid_request`。
 - 未知请求体字段返回 `400 invalid_request`。未知查询参数返回 `400 invalid_request`。
+- Web 静态入口只接受 `GET` 且不接受查询参数。非 GET 先鉴权：无 token 返回 `401 unauthorized`，有 token 返回 `405 method_not_allowed`。
 - 未知路由返回 `404 not_found`。已知路径但方法不支持返回 `405 method_not_allowed`。
 - 非 GET 的 `/health` 先鉴权：无 token 返回 `401 unauthorized`，有 token 返回 `405 method_not_allowed`。
 - 路径百分号解码失败返回 `400 invalid_request`。

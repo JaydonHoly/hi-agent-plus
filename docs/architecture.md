@@ -7,7 +7,7 @@
 运行依赖：
 
 - `hibo@0.1.0`：本地 Agent Host 与 Node.js SDK。
-- Node.js 22 及以上。
+- Node.js 22.18 及以上。
 - Windows x64 或 Linux x64。
 
 ## 2. 运行形态
@@ -39,8 +39,15 @@
 
 - 一个本地服务进程 `hips` 本地服务。它监听 `127.0.0.1` 的随机端口。
 - 一个 hibo Host 进程 `hibo.exe` / `hibo`。它绑定同一个 home 和默认 workspace。
-- CLI 通过本地服务的 HTTP API 工作。Web 入口暂未实现。
+- CLI 通过本地服务的 HTTP API 工作。
+- Web 页面是本地服务托管的静态单页应用。浏览器从同一服务加载页面和构建资源，用页面注入的服务 token 调用 `/v1` HTTP/SSE API。
 - 模型供应商和用户工作目录在进程外。
+
+仓库目录：
+
+- `src/`：本地服务与 CLI 的 TypeScript 源码，构建到 `dist/`。
+- `web/`：React + Vite 前端源码。
+- `web-dist/`：Vite 构建产物。本地服务从这里提供静态页面与资源。该目录由 `npm run build` 生成，不手工修改。
 
 ## 3. 模块关系
 
@@ -58,6 +65,10 @@ graph TD
   MAIN --> SI["service/service-instance.ts<br/>发现文件与单实例锁"]
   API --> AS
   API --> HM
+  API --> STATIC["service/web-static.ts<br/>静态资源与启动注入"]
+  STATIC --> WEBDIST["web-dist/<br/>Vite 构建产物"]
+  WEB["web/<br/>React 页面与控制器"] -->|"HTTP + Bearer token<br/>127.0.0.1"| API
+  WEB -->|"npm run build"| WEBDIST
   AS --> SM["service/session-meta.ts<br/>会话元数据"]
   AS --> HM
   HM -->|"SDK HTTP/JSON"| HOST["hibo Host<br/>hibo.exe"]
@@ -75,12 +86,22 @@ graph TD
 
   HM -. "启动失败、残留 api.json、子进程退出" .-> API
   AS -. "hibo 不可用或调用失败" .-> API
+  STATIC -. "缺失资源、路径非法" .-> API
+  WEB -. "host_unavailable · 事件流断开" .-> API
 ```
+
+前端源码分层：
+
+- `web/src/components/`：按界面区域拆分。`Sidebar/` 管理工作区与会话列表，`Conversation/` 管理标题、消息、工具过程、阻塞与 Host 横幅，`Composer/` 管理输入、附件与发送/停止按钮，`Overlays/` 管理对话框与提示。
+- `web/src/app/AgentController.ts`：浏览器状态的唯一所有者。它调用 API，维护会话列表、活动会话、事件投影、SSE 重连、轮询、上传、对话框和临时提示。React 组件只读状态并调用控制器方法。
+- `web/src/core/`：纯逻辑模块。`workspaces.ts` 负责工作区分组、状态环派生和已读 Turn 记录；`transcript.ts` 把事件投影为消息和 Turn；`format.ts` 负责路径、标题与错误文本；`icons.ts` 保存图标几何。
+- `web/src/api/client.ts`：服务 HTTP/SSE 客户端。它只访问同源 `/v1`，携带注入的服务 token。
 
 依赖方向：
 
 - `cli` 通过本地 HTTP API 访问会话和 Host。`hips init` 直接调用 `profile.ts`；`cli/local-client.ts` 用 `profile.ts` 的 `isProfileInitialized` 判断能否自动拉起服务。`hips serve` 只在执行该命令时动态加载 `service/main.ts`；其他 CLI 命令不加载 hibo 依赖。
 - `http-api.ts` 调用 `agent-service.ts`。Host 状态、重启和停止调用 `host-manager.ts`。
+- `http-api.ts` 调用 `web-static.ts` 提供无鉴权的 GET 静态入口。`web-static.ts` 只读取 `web-dist/`，把服务 token、版本与协议注入 `index.html`。它只依赖 Node 标准库和 `shared/errors.ts`，不读取会话或 Host 状态。
 - `agent-service.ts` 调用 `host-manager.ts` 取当前 SDK 客户端与 Host 连接信息，并直接读取 hibo Host 的 SSE 接口。它调用 `session-meta.ts` 读写元数据。
 - `host-manager.ts` 是唯一持有 `AgentClient` 和 Host 子进程的模块。它读取 `run/api.json`，并在停止、替换旧 Host 或清理失效发现文件时删除该文件。
 - `session-meta.ts` 依赖 `shared/paths.ts`、`shared/errors.ts`、`shared/fs.ts`、`shared/log.ts` 和 `shared/protocol.ts`。`profile.ts` 只依赖 `shared/paths.ts` 和 Node 标准库。
@@ -113,10 +134,25 @@ flowchart TD
   AS -->|"清理执行数据"| HOST
   AS -->|"删除元数据文件"| SM
 
+  WEB["Web 页面<br/>web/"] -->|"GET / · /assets/*<br/>构建产物"| STATIC["service/web-static.ts"]
+  STATIC -->|"注入 boot JSON 的 index.html"| WEB
+  WEB -->|"GET /v1/sessions · GET /v1/info<br/>POST/PATCH/DELETE · SSE"| API
+  API -->|"会话状态、lastTurn · 事件帧"| WEB
+  WEB -->|"localStorage：活动会话、额外工作区、已读 Turn ID"| BROWSER["浏览器本地存储"]
+
   HOST -. "启动/重启失败、退出" .-> HM
   HM -. "host_unavailable" .-> API
   SM -. "非法路径、损坏文件" .-> API
 ```
+
+Web 数据流不变量：
+
+- 会话、Turn、消息、工具过程、阻塞与 Host 状态的唯一来源是本地服务和 hibo。前端不持久化这些数据副本。断线或刷新后，前端用会话详情和 `events(after cursor)` 重建投影。
+- SSE 重连复用最后处理的持久事件 cursor。`model.delta` 的 cursor 为 `null`，前端只把它作为暂态流式文本，`model.committed` 到达后以冻结文本为准。
+- 阻塞 Turn 重试成功后，hibo 快照在 Turn 结束前仍保留 `blocked` 记录。前端在 `hips.resumedTurns.v1` 记录本地重试标记。标记有效时，活动会话保持 `running`，不因轮询中的残留 `blocked` 禁用输入或重现横幅。收到新的 `turn.blocked`、`turn.ended`、`turn.started` 事件，或会话状态变为 `idle`、`running` 时清除标记；`unknown` 表示 Host 暂不可用，保留标记等待恢复。Host 重启后的 resync 丢弃未冻结的流式文本，避免以新 attempt 重放的增量与旧文本拼接。
+- 会话标题在首次发送时由第一条用户文本或附件名生成。生成规则在前端 `autoTitle`，只影响创建请求的 `title` 字段。
+- 工作区状态环的优先级固定为：需要处理（存在 `blocked` 会话）> 运行中（存在 `running` 会话）> 已完成（存在未读 completed Turn）> 空闲。只有存在运行中会话时执行呼吸动画。
+- 已读 Turn ID、额外工作区和活动会话只保存在浏览器 `localStorage`，按服务 origin 隔离。它们不回写服务。服务重启更换端口后这些 UI 偏好丢失，会话数据仍保留。
 
 消息路径不变量：
 
@@ -139,6 +175,8 @@ flowchart TD
 | hibo 执行锁 | hibo Host | `.hips/run/agent.lock` | hibo Host |
 | hibo 发现文件 | hibo Host 写入，HostManager 生命周期清理 | `.hips/run/api.json` | hibo Host；HostManager 删除残留/停止后的文件 |
 | hibo 日志 | hibo Host | `.hips/logs/agent.log` | hibo Host |
+| Web 构建产物 | Vite 构建 | `web-dist/` | `npm run build` |
+| 浏览器界面状态（活动会话、额外工作区、已读 Turn ID、阻塞重试标记、草稿、会话列表投影、SSE cursor） | `AgentController` | 浏览器内存；`hips.activeSession.v1`、`hips.extraWorkspaces.v1`、`hips.seenTurns.v1`、`hips.resumedTurns.v1` 存入 `localStorage` | `AgentController` |
 
 ## 6. Host 生命周期
 
@@ -174,7 +212,7 @@ flowchart TD
 - `service/main.ts` 检查 `config.toml` 存在。未初始化时报错退出。
 - `service-instance.ts` 先以 home 的真实路径哈希创建操作系统级独占通道：Windows 为命名管道 `\\.\pipe\hips-service-<hash>`，Linux 为抽象 Unix socket `\0hips-service-<hash>`。第二个进程绑定同名通道得到 `EADDRINUSE`，拒绝启动。通道由内核在进程退出或崩溃时自动释放，不依赖删除文件，因此没有失效锁接管竞态。
 - 取得通道后写入 `run/service.lock`：`pid`、`token`、`startedAt`。该文件是当前实例记录，供 CLI 判断启动窗口和清理所有权；单实例准入只由 OS 通道决定。
-- 生成服务 token。token 写入 `run/service.json` 与 `run/service.lock`。token 不写日志，不通过 API 返回。
+- 生成服务 token。token 写入 `run/service.json`、`run/service.lock` 和 Web 页面启动配置。token 不写日志。
 - 启动 HostManager，再启动 HTTP 服务（端口 0，绑定 `127.0.0.1`）。
 - 写入 `run/service.json`：版本、协议、pid、端口、token、home、启动时间。
 - 收到 `SIGINT` 或 `SIGTERM`，或 `POST /v1/service/stop` 的响应发出后，关闭 HTTP 服务、停止 Host、删除本实例的发现文件与锁文件。
@@ -183,8 +221,9 @@ flowchart TD
 
 ## 9. 异常与边界
 
-- HTTP 鉴权：除 `GET /health` 外的所有请求都要求 `Authorization: Bearer <服务 token>`。未认证的非 GET `/health` 返回 `401`，认证后返回 `405`。不返回 CORS 头。
-- 服务 token 只写入 `run/service.json` 与 `run/service.lock`。hibo Host token 只在服务内部使用。CLI 和外部 HTTP 调用方只接触服务 token。
+- HTTP 鉴权：除 `GET /health` 和静态 Web GET 入口外，所有请求都要求 `Authorization: Bearer <服务 token>`。未认证的非 GET `/health` 返回 `401`，认证后返回 `405`。不返回 CORS 头。
+- 静态 Web GET 入口包括 `/`、`/index.html`、`/assets/*` 和 `/hibo-icon.png`。它们的响应包含内嵌服务 token 的页面或页面资源。服务只监听回环地址，页面中的 token 与 `run/service.json` 中的 token 等价。静态入口只接受 GET。
+- 服务 token 只写入 `run/service.json`、`run/service.lock` 和页面注入的启动配置。hibo Host token 只在服务内部使用。CLI 和外部 HTTP 调用方只接触服务 token。
 - 模型 `api_key` 只存在于 `config.toml`。应用不读取、不记录、不通过 API 返回它。
 - hibo 不可用或网络错误映射为 `503 host_unavailable`；hibo 超时映射为 `504 timeout`。两者 `retryable` 为 `true`。
 - 本地服务拒绝启动时退出码为 1，错误写 stderr。

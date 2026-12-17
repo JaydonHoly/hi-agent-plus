@@ -11,12 +11,14 @@ import {
   type EventBatch,
   type HostInfo,
   type HostRunningInfo,
+  type LastTurnSummary,
   type ResumeResponse,
   type ServiceInfo,
   type SessionDetail,
   type SessionMeta,
   type SessionStatus,
   type SessionSummary,
+  type TurnOutcome,
 } from "../shared/protocol.js";
 import type { HostManager } from "./host-manager.js";
 import type { CreateSessionInput, SessionMetaStore } from "./session-meta.js";
@@ -66,6 +68,16 @@ function statusOf(snapshot: SessionSnapshot | null): SessionStatus {
   if (snapshot.blocked) return "blocked";
   if (isBusySnapshot(snapshot)) return "running";
   return "idle";
+}
+
+function lastTurnOf(snapshot: SessionSnapshot): LastTurnSummary | null {
+  for (let index = snapshot.turns.length - 1; index >= 0; index -= 1) {
+    const turn = snapshot.turns[index];
+    if (!turn || turn.status === "running" || !turn.ended_at) continue;
+    const status = turn.status as TurnOutcome;
+    return { turnId: turn.turn_id, status, endedAt: turn.ended_at };
+  }
+  return null;
 }
 
 export function applyWorkingDirectoryContext(text: string, workingDirectory: string): string {
@@ -132,10 +144,10 @@ export class AgentService {
       metas.map(async (session) => {
         try {
           const snapshot = await this.snapshot(session.id);
-          return { session, status: statusOf(snapshot) };
+          return { session, status: statusOf(snapshot), lastTurn: lastTurnOf(snapshot) };
         } catch (error) {
           this.logger.warn(`session status unavailable: ${session.id}: ${(error as Error).message}`);
-          return { session, status: "unknown" as const };
+          return { session, status: "unknown" as const, lastTurn: null };
         }
       }),
     );
