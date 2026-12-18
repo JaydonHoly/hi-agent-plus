@@ -188,7 +188,6 @@ export function Sidebar({
         <button
           className="side-new"
           type="button"
-          title="添加工作区"
           aria-label="添加工作区"
           onClick={() => {
             closeAll();

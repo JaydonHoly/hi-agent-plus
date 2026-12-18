@@ -176,7 +176,6 @@ export function WorkspaceRow({
         <button
           className="ws-more"
           type="button"
-          title="工作区操作"
           aria-label={`工作区操作：${workspace.label}`}
           aria-haspopup="true"
           aria-expanded={workspaceMenuOpen}
@@ -220,7 +219,6 @@ export function WorkspaceRow({
           <button
             className="flyout-new"
             type="button"
-            title={`在 ${workspace.label} 新建会话`}
             onClick={() => {
               onNewSession();
             }}

@@ -4,14 +4,6 @@ import type { SessionIndicator } from "../../core/workspaces.ts";
 import { sessionAgeText } from "../../core/format.ts";
 import { Icon } from "../Icons.tsx";
 
-const INDICATOR_LABELS: Record<SessionIndicator, string> = {
-  idle: "空闲",
-  running: "运行中",
-  needs_user: "需要处理",
-  completed: "已完成",
-  unknown: "状态未知",
-};
-
 export function SessionRow({
   summary,
   active,
@@ -37,22 +29,18 @@ export function SessionRow({
   onArchive: () => void;
   onUnarchive?: () => void;
 }) {
-  const label = INDICATOR_LABELS[indicator];
   const age = sessionAgeText(summary.session.createdAt);
   const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null);
   if (archived) {
     return (
       <div className="flyout-session archived" data-session-id={summary.session.id}>
-        <span className="session-title" title={summary.session.title}>
-          {summary.session.title}
-        </span>
+        <span className="session-title">{summary.session.title}</span>
         <div className="session-meta">
           <span className="session-age">{age}</span>
           <div className="session-actions">
             <button
               className="session-unarchive"
               type="button"
-              title="取消归档"
               aria-label={`取消归档：${summary.session.title}`}
               onClick={onUnarchive}
             >
@@ -68,16 +56,8 @@ export function SessionRow({
       className={`flyout-session${active ? " active" : ""}${menuOpen ? " menu-open" : ""}`}
       data-session-id={summary.session.id}
     >
-      <button
-        className="flyout-session-main"
-        type="button"
-        title={`${summary.session.title} · ${label}`}
-        onClick={onSelect}
-      >
-        <span
-          className={`status-dot ${indicator === "needs_user" ? "blocked" : indicator}`}
-          title={label}
-        />
+      <button className="flyout-session-main" type="button" onClick={onSelect}>
+        <span className={`status-dot ${indicator === "needs_user" ? "blocked" : indicator}`} />
         <span className="session-title">{summary.session.title}</span>
       </button>
       <div className="session-meta">
@@ -86,7 +66,6 @@ export function SessionRow({
           <button
             className="session-archive"
             type="button"
-            title="归档会话"
             aria-label={`归档会话：${summary.session.title}`}
             onClick={(event) => {
               event.stopPropagation();
@@ -98,7 +77,6 @@ export function SessionRow({
           <button
             className="session-more"
             type="button"
-            title="重命名 / 删除"
             aria-label={`会话操作：${summary.session.title}`}
             aria-haspopup="true"
             aria-expanded={menuOpen}

@@ -13,7 +13,6 @@ export function SidebarFooter({
       <button
         className="settings-entry"
         type="button"
-        title="设置"
         aria-label="设置"
         onClick={onOpenSettings}
       >
@@ -21,11 +20,7 @@ export function SidebarFooter({
         <span>设置</span>
       </button>
       {connectionStatus !== "connected" ? (
-        <span
-          className={`conn-status ${connectionStatus}`}
-          role="status"
-          title={connectionStatus === "disconnected" ? "连接已断开" : "已重新连接"}
-        >
+        <span className={`conn-status ${connectionStatus}`} role="status">
           <span className="status-dot" />
           <span>{connectionStatus === "disconnected" ? "连接已断开" : "已重新连接"}</span>
         </span>
