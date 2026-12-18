@@ -29,6 +29,16 @@ export function workspaceDisplayLabel(name: string, path: string): string {
   return basename(path) || path;
 }
 
+export function sessionAgeText(createdAt: string, now = Date.now()): string {
+  const created = Date.parse(createdAt);
+  if (!Number.isFinite(created)) return "";
+  const diff = Math.max(0, now - created);
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}小时前`;
+  return `${Math.floor(diff / 86_400_000)}天前`;
+}
+
 export function formatBytes(size: number): string {
   if (!Number.isFinite(size) || size < 0) return "";
   if (size < 1024) return `${size} B`;

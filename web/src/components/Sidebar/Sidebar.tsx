@@ -66,10 +66,20 @@ export function Sidebar({
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (openKey === null && menuSessionId === null && menuWorkspaceKey === null) return;
-      if (target.closest(".ws-row") || target.closest(".side-new")) return;
-      setOpenKey(null);
-      setMenuSessionId(null);
-      setMenuWorkspaceKey(null);
+      if (menuSessionId !== null || menuWorkspaceKey !== null) {
+        if (
+          !target.closest(".workspace-menu") &&
+          !target.closest(".session-menu") &&
+          !target.closest(".ws-more") &&
+          !target.closest(".session-more")
+        ) {
+          setMenuSessionId(null);
+          setMenuWorkspaceKey(null);
+        }
+      }
+      if (openKey !== null && !target.closest(".ws-row") && !target.closest(".side-new")) {
+        setOpenKey(null);
+      }
     }
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;

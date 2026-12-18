@@ -5,6 +5,7 @@ import {
   autoTitle,
   normalizePath,
   pathKey,
+  sessionAgeText,
   stripWorkingDirectoryPrefix,
   workspaceDisplayLabel,
 } from "../../web/src/core/format.ts";
@@ -101,6 +102,14 @@ test("format helpers strip workspace context and derive stable session titles", 
   assert.equal(workspaceDisplayLabel("  我的项目 ", "D:\\Projects\\App"), "我的项目");
   assert.equal(workspaceDisplayLabel("", "D:\\Projects\\Client"), "Client");
   assert.equal(workspaceDisplayLabel("  ", "/opt/app/"), "app");
+
+  const now = Date.parse("2026-12-18T03:00:00.000Z");
+  assert.equal(sessionAgeText("2026-12-18T02:59:30.000Z", now), "刚刚");
+  assert.equal(sessionAgeText("2026-12-18T02:55:00.000Z", now), "5分钟前");
+  assert.equal(sessionAgeText("2026-12-17T22:00:00.000Z", now), "5小时前");
+  assert.equal(sessionAgeText("2026-12-17T03:00:00.000Z", now), "1天前");
+  assert.equal(sessionAgeText("2026-12-15T03:00:00.000Z", now), "3天前");
+  assert.equal(sessionAgeText("not-a-date", now), "");
 
   assert.equal(attachmentLabel("notes.txt"), "notes.txt");
   assert.equal(attachmentLabel({ name: "notes.txt" }), "notes.txt");

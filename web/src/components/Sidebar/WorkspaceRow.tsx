@@ -68,6 +68,9 @@ export function WorkspaceRow({
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [flyoutPos, setFlyoutPos] = useState<{ top: number; left: number } | null>(null);
+  const [workspaceMenuPos, setWorkspaceMenuPos] = useState<{ top: number; right: number } | null>(
+    null,
+  );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const infoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const indicator = deriveWorkspaceIndicator(workspace.sessions, seenTurns);
@@ -94,6 +97,14 @@ export function WorkspaceRow({
     setShowInfo(false);
   }
 
+  function beginInfoDelay() {
+    if (showInfo || infoTimer.current !== null) return;
+    infoTimer.current = setTimeout(() => {
+      infoTimer.current = null;
+      setShowInfo(true);
+    }, WORKSPACE_INFO_DELAY_MS);
+  }
+
   function open() {
     const rect = rootRef.current?.getBoundingClientRect();
     if (rect) {
@@ -101,12 +112,6 @@ export function WorkspaceRow({
     }
     onCancelClose();
     onOpen();
-    if (!showInfo && infoTimer.current === null) {
-      infoTimer.current = setTimeout(() => {
-        infoTimer.current = null;
-        setShowInfo(true);
-      }, WORKSPACE_INFO_DELAY_MS);
-    }
   }
 
   function formatCreatedAt(value: string): string {
@@ -137,7 +142,14 @@ export function WorkspaceRow({
       onDragOver={onDragOver}
       onDrop={onDrop}
     >
-      <div className="ws-main" draggable onDragStart={onDragStart} onDragEnd={onDragEnd}>
+      <div
+        className="ws-main"
+        draggable
+        onMouseEnter={beginInfoDelay}
+        onMouseLeave={clearInfo}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+      >
         <button
           className="ws-item"
           type="button"
@@ -170,6 +182,11 @@ export function WorkspaceRow({
           aria-expanded={workspaceMenuOpen}
           onClick={(event) => {
             event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            setWorkspaceMenuPos({
+              top: rect.bottom + 4,
+              right: Math.max(8, window.innerWidth - rect.right),
+            });
             onToggleWorkspaceMenu(!workspaceMenuOpen);
           }}
         >
@@ -178,8 +195,8 @@ export function WorkspaceRow({
         <span className="ws-chevron" role="button" tabIndex={-1} aria-hidden="true" onClick={open}>
           <Icon name="chevronRight" />
         </span>
-        {workspaceMenuOpen ? (
-          <div className="workspace-menu" role="menu">
+        {workspaceMenuOpen && workspaceMenuPos ? (
+          <div className="workspace-menu" role="menu" style={workspaceMenuPos}>
             <button type="button" role="menuitem" data-action="rename" onClick={onRenameWorkspace}>
               <Icon name="edit" />
               重命名
