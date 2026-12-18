@@ -24,6 +24,7 @@ export interface Workspace {
   path: string;
   name: string;
   label: string;
+  createdAt: string;
   sessions: SessionSummary[];
   archivedSessions: SessionSummary[];
   order: number;
@@ -192,6 +193,7 @@ export function buildWorkspaces(input: {
       path: normalizePath(meta.path),
       name: meta.name,
       label: workspaceDisplayLabel(meta.name, meta.path),
+      createdAt: meta.createdAt,
       sessions: [],
       archivedSessions: [],
       order: result.length,

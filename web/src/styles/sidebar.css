@@ -27,15 +27,24 @@
 }
 
 .side-new {
-  width: 30px;
-  height: 30px;
-  border-radius: 10px;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
   border: 0;
   background: transparent;
   color: var(--ink-2);
   display: grid;
   place-items: center;
-  transition: color 0.15s ease;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.ws-sect:hover .side-new,
+.ws-sect:focus-within .side-new,
+.side-new:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .side-new:hover {
@@ -49,7 +58,11 @@
 }
 
 .ws-sect {
-  padding: 0 7px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 20px;
+  padding: 0 3px 8px 7px;
   font-size: 10.5px;
   font-weight: 400;
   letter-spacing: 0.06em;
@@ -339,22 +352,16 @@
   color: var(--ink);
 }
 
-.ws-flyout {
+.ws-popover {
   display: none;
   position: fixed;
   z-index: 40;
   width: 268px;
-  max-height: 364px;
-  padding: 8px;
-  background: #ffffff;
-  border: 0;
-  border-radius: 16px;
-  box-shadow: 0 14px 34px rgba(15, 17, 21, 0.12), 0 2px 8px rgba(15, 17, 21, 0.04);
   flex-direction: column;
-  overflow: visible;
+  gap: 8px;
 }
 
-.ws-flyout::before {
+.ws-popover::before {
   content: "";
   position: absolute;
   left: -14px;
@@ -363,9 +370,22 @@
   width: 14px;
 }
 
-.ws-row.open .ws-flyout {
+.ws-row.open .ws-popover {
   display: flex;
   animation: ws-flyout-in 0.14s ease-out;
+}
+
+.ws-flyout {
+  width: 100%;
+  max-height: 364px;
+  padding: 8px;
+  background: #ffffff;
+  border: 0;
+  border-radius: 16px;
+  box-shadow: 0 14px 34px rgba(15, 17, 21, 0.12), 0 2px 8px rgba(15, 17, 21, 0.04);
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
 }
 
 @keyframes ws-flyout-in {
@@ -558,6 +578,73 @@
   padding-top: 4px;
 }
 
+.flyout-workspace-card {
+  flex: none;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #343a45 0%, #272c34 100%);
+  color: #f3f5f8;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  animation: ws-info-in 0.18s ease-out;
+}
+
+@keyframes ws-info-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.flyout-workspace-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flyout-workspace-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.flyout-workspace-label {
+  flex: none;
+  width: 44px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #8f98a8;
+}
+
+.flyout-workspace-path {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #d5dae2;
+  word-break: break-all;
+  user-select: text;
+}
+
+.flyout-workspace-time {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #d5dae2;
+  font-variant-numeric: tabular-nums;
+}
+
 .archived-toggle {
   width: 100%;
   height: 26px;
@@ -672,7 +759,12 @@
 }
 
 .settings-entry:hover {
-  background: rgba(255, 255, 255, 0.78);
+  background: #e9edf3;
+  color: var(--ink);
+}
+
+.settings-entry:active {
+  background: #e1e6ee;
   color: var(--ink);
 }
 

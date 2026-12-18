@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import {
   deriveWorkspaceIndicator,
   sessionIndicator,
@@ -7,6 +7,8 @@ import {
 } from "../../core/workspaces.ts";
 import { Icon } from "../Icons.tsx";
 import { SessionRow } from "./SessionRow.tsx";
+
+const WORKSPACE_INFO_DELAY_MS = 1000;
 
 export function WorkspaceRow({
   workspace,
@@ -64,11 +66,33 @@ export function WorkspaceRow({
   onDragEnd: () => void;
 }) {
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
   const [flyoutPos, setFlyoutPos] = useState<{ top: number; left: number } | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const infoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const indicator = deriveWorkspaceIndicator(workspace.sessions, seenTurns);
   const isCurrent = activePathKey === workspace.key;
   const stateLabel = indicator.state === "idle" ? "" : ` · ${indicator.label}`;
+
+  useEffect(() => {
+    if (!isOpen) {
+      clearInfo();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (infoTimer.current !== null) clearTimeout(infoTimer.current);
+    };
+  }, []);
+
+  function clearInfo() {
+    if (infoTimer.current !== null) {
+      clearTimeout(infoTimer.current);
+      infoTimer.current = null;
+    }
+    setShowInfo(false);
+  }
 
   function open() {
     const rect = rootRef.current?.getBoundingClientRect();
@@ -77,6 +101,19 @@ export function WorkspaceRow({
     }
     onCancelClose();
     onOpen();
+    if (!showInfo && infoTimer.current === null) {
+      infoTimer.current = setTimeout(() => {
+        infoTimer.current = null;
+        setShowInfo(true);
+      }, WORKSPACE_INFO_DELAY_MS);
+    }
+  }
+
+  function formatCreatedAt(value: string): string {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    const pad = (part: number) => String(part).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
 
   return (
@@ -86,10 +123,14 @@ export function WorkspaceRow({
       data-ws-key={workspace.key}
       data-ws-id={workspace.id}
       onMouseEnter={open}
-      onMouseLeave={onScheduleClose}
+      onMouseLeave={() => {
+        clearInfo();
+        onScheduleClose();
+      }}
       onFocus={open}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          clearInfo();
           onScheduleClose();
         }
       }}
@@ -100,7 +141,6 @@ export function WorkspaceRow({
         <button
           className="ws-item"
           type="button"
-          title={`${workspace.label}${stateLabel}\n${workspace.path}`}
           aria-label={`${workspace.label}${stateLabel}`}
           aria-haspopup="true"
           aria-expanded={isOpen}
@@ -158,76 +198,86 @@ export function WorkspaceRow({
           </div>
         ) : null}
       </div>
-      <div
-        className="ws-flyout"
-        role="group"
-        aria-label={`${workspace.label} 会话`}
-        style={flyoutPos ?? undefined}
-      >
-        <button
-          className="flyout-new"
-          type="button"
-          title={`在 ${workspace.label} 新建会话`}
-          onClick={() => {
-            onNewSession();
-          }}
-        >
-          <Icon name="plus" />
-          <span>新建会话</span>
-        </button>
-        <div className="flyout-sessions">
-          {workspace.sessions.length === 0 ? (
-            <div className="flyout-empty">暂无会话</div>
-          ) : (
-            workspace.sessions.map((summary) => (
-              <SessionRow
-                key={summary.session.id}
-                summary={summary}
-                active={activeSessionId === summary.session.id}
-                indicator={sessionIndicator(summary, seenTurns)}
-                menuOpen={menuSessionId === summary.session.id}
-                onSelect={() => onSelectSession(summary.session.id)}
-                onToggleMenu={() =>
-                  onToggleMenu(menuSessionId === summary.session.id ? null : summary.session.id)
-                }
-                onRename={() => onRenameSession(summary.session.id)}
-                onDelete={() => onDeleteSession(summary.session.id)}
-                onArchive={() => onArchiveSession(summary.session.id)}
-              />
-            ))
-          )}
+      <div className="ws-popover" style={flyoutPos ?? undefined}>
+        <div className="ws-flyout" role="group" aria-label={`${workspace.label} 会话`}>
+          <button
+            className="flyout-new"
+            type="button"
+            title={`在 ${workspace.label} 新建会话`}
+            onClick={() => {
+              onNewSession();
+            }}
+          >
+            <Icon name="plus" />
+            <span>新建会话</span>
+          </button>
+          <div className="flyout-sessions">
+            {workspace.sessions.length === 0 ? (
+              <div className="flyout-empty">暂无会话</div>
+            ) : (
+              workspace.sessions.map((summary) => (
+                <SessionRow
+                  key={summary.session.id}
+                  summary={summary}
+                  active={activeSessionId === summary.session.id}
+                  indicator={sessionIndicator(summary, seenTurns)}
+                  menuOpen={menuSessionId === summary.session.id}
+                  onSelect={() => onSelectSession(summary.session.id)}
+                  onToggleMenu={() =>
+                    onToggleMenu(menuSessionId === summary.session.id ? null : summary.session.id)
+                  }
+                  onRename={() => onRenameSession(summary.session.id)}
+                  onDelete={() => onDeleteSession(summary.session.id)}
+                  onArchive={() => onArchiveSession(summary.session.id)}
+                />
+              ))
+            )}
+          </div>
+          {workspace.archivedSessions.length > 0 ? (
+            <div className="flyout-archived">
+              <button
+                className="archived-toggle"
+                type="button"
+                aria-expanded={archivedOpen}
+                onClick={() => setArchivedOpen((value) => !value)}
+              >
+                <Icon name="chevronDown" className={archivedOpen ? "open" : ""} size={14} />
+                <span>已归档 ({workspace.archivedSessions.length})</span>
+              </button>
+              {archivedOpen ? (
+                <div className="archived-list">
+                  {workspace.archivedSessions.map((summary) => (
+                    <SessionRow
+                      key={summary.session.id}
+                      summary={summary}
+                      archived
+                      active={false}
+                      indicator="idle"
+                      menuOpen={false}
+                      onSelect={() => undefined}
+                      onToggleMenu={() => undefined}
+                      onRename={() => undefined}
+                      onDelete={() => undefined}
+                      onArchive={() => undefined}
+                      onUnarchive={() => onUnarchiveSession(summary.session.id)}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
-        {workspace.archivedSessions.length > 0 ? (
-          <div className="flyout-archived">
-            <button
-              className="archived-toggle"
-              type="button"
-              aria-expanded={archivedOpen}
-              onClick={() => setArchivedOpen((value) => !value)}
-            >
-              <Icon name="chevronDown" className={archivedOpen ? "open" : ""} size={14} />
-              <span>已归档 ({workspace.archivedSessions.length})</span>
-            </button>
-            {archivedOpen ? (
-              <div className="archived-list">
-                {workspace.archivedSessions.map((summary) => (
-                  <SessionRow
-                    key={summary.session.id}
-                    summary={summary}
-                    archived
-                    active={false}
-                    indicator="idle"
-                    menuOpen={false}
-                    onSelect={() => undefined}
-                    onToggleMenu={() => undefined}
-                    onRename={() => undefined}
-                    onDelete={() => undefined}
-                    onArchive={() => undefined}
-                    onUnarchive={() => onUnarchiveSession(summary.session.id)}
-                  />
-                ))}
-              </div>
-            ) : null}
+        {showInfo ? (
+          <div className="flyout-workspace-card">
+            <div className="flyout-workspace-name">{workspace.label}</div>
+            <div className="flyout-workspace-row">
+              <span className="flyout-workspace-label">地址</span>
+              <code className="flyout-workspace-path">{workspace.path}</code>
+            </div>
+            <div className="flyout-workspace-row">
+              <span className="flyout-workspace-label">创建时间</span>
+              <span className="flyout-workspace-time">{formatCreatedAt(workspace.createdAt)}</span>
+            </div>
           </div>
         ) : null}
       </div>

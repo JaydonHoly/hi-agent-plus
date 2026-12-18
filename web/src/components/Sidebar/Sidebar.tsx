@@ -172,6 +172,9 @@ export function Sidebar({
     <aside className="sidebar" ref={rootRef}>
       <div className="side-head">
         <img className="brand-icon" src="/hibo-icon.png" alt="hibo" />
+      </div>
+      <div className="ws-sect">
+        <span>工作区</span>
         <button
           className="side-new"
           type="button"
@@ -182,10 +185,9 @@ export function Sidebar({
             onAddWorkspace();
           }}
         >
-          <Icon name="folderPlus" />
+          <Icon name="plus" />
         </button>
       </div>
-      <div className="ws-sect">工作区</div>
       <nav
         className="ws-list"
         aria-label="工作区"
