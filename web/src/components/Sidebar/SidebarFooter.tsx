@@ -10,16 +10,6 @@ export function SidebarFooter({
 }) {
   return (
     <div className="side-foot">
-      {connectionStatus !== "connected" ? (
-        <span
-          className={`conn-status ${connectionStatus}`}
-          role="status"
-          title={connectionStatus === "disconnected" ? "连接已断开" : "已重新连接"}
-        >
-          <span className="status-dot" />
-          <span>{connectionStatus === "disconnected" ? "连接已断开" : "已重新连接"}</span>
-        </span>
-      ) : null}
       <button
         className="settings-entry"
         type="button"
@@ -30,6 +20,16 @@ export function SidebarFooter({
         <Icon name="settings" />
         <span>设置</span>
       </button>
+      {connectionStatus !== "connected" ? (
+        <span
+          className={`conn-status ${connectionStatus}`}
+          role="status"
+          title={connectionStatus === "disconnected" ? "连接已断开" : "已重新连接"}
+        >
+          <span className="status-dot" />
+          <span>{connectionStatus === "disconnected" ? "连接已断开" : "已重新连接"}</span>
+        </span>
+      ) : null}
     </div>
   );
 }
