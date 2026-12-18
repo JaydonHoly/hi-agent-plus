@@ -3,14 +3,12 @@ import test from "node:test";
 import {
   attachmentLabel,
   autoTitle,
-  isAbsolutePath,
   normalizePath,
   pathKey,
   stripWorkingDirectoryPrefix,
-  workspaceLabel,
+  workspaceDisplayLabel,
 } from "../../web/src/core/format.ts";
 import {
-  baselineSeenTurns,
   buildWorkspaces,
   deriveWorkspaceIndicator,
   isUnreadCompleted,
@@ -18,7 +16,6 @@ import {
   loadResumedTurns,
   loadSeenTurns,
   markSessionSeen,
-  markWorkspaceSeen,
   pruneResumedTurns,
   pruneSeenTurns,
   saveResumedTurns,
@@ -46,6 +43,8 @@ function makeSession(id, options = {}) {
       id,
       title: options.title ?? id,
       workingDirectory: cwd,
+      workspaceId: options.workspaceId ?? "default",
+      archived: options.archived ?? false,
       createdAt: updatedAt,
       updatedAt,
     },
@@ -95,16 +94,13 @@ test("format helpers strip workspace context and derive stable session titles", 
   const long = "很".repeat(30);
   assert.equal(autoTitle(long), `${"很".repeat(24)}…`);
 
-  assert.equal(isAbsolutePath("D:\\projects\\app"), true);
-  assert.equal(isAbsolutePath("\\\\server\\share"), true);
-  assert.equal(isAbsolutePath("/opt/app"), true);
-  assert.equal(isAbsolutePath("relative\\app"), false);
   assert.equal(normalizePath("D:\\projects\\app\\"), "D:\\projects\\app");
   assert.equal(normalizePath("d:/projects/app/"), "d:/projects/app");
   assert.equal(normalizePath("D:\\"), "D:\\");
   assert.equal(pathKey("D:/Projects/App/"), pathKey("d:\\projects\\app"));
-  assert.equal(workspaceLabel("D:\\Projects\\App", "d:\\projects\\app"), "默认目录");
-  assert.equal(workspaceLabel("D:\\Projects\\Client", "D:\\Projects\\App"), "Client");
+  assert.equal(workspaceDisplayLabel("  我的项目 ", "D:\\Projects\\App"), "我的项目");
+  assert.equal(workspaceDisplayLabel("", "D:\\Projects\\Client"), "Client");
+  assert.equal(workspaceDisplayLabel("  ", "/opt/app/"), "app");
 
   assert.equal(attachmentLabel("notes.txt"), "notes.txt");
   assert.equal(attachmentLabel({ name: "notes.txt" }), "notes.txt");
@@ -121,33 +117,57 @@ test("workspace grouping, rings, and seen-turn bookkeeping follow the status pri
   const defaultDir = "D:\\work\\default";
   const extraDir = "D:\\work\\extra";
   const projectDir = "D:\\work\\project";
+  const workspaceMetas = [
+    { schemaVersion: 1, id: "default", name: "默认目录", path: defaultDir, createdAt: T0 },
+    { schemaVersion: 1, id: "w_extra", name: "", path: extraDir, createdAt: T0 },
+    { schemaVersion: 1, id: "w_project", name: "项目", path: projectDir, createdAt: T0 },
+  ];
   const sessions = [
-    makeSession("s_default_old", { cwd: defaultDir, updatedAt: "2026-12-17T01:00:00.000Z" }),
+    makeSession("s_default_old", {
+      cwd: defaultDir,
+      updatedAt: "2026-12-17T01:00:00.000Z",
+    }),
     makeSession("s_project", {
       cwd: projectDir,
+      workspaceId: "w_project",
       updatedAt: "2026-12-17T04:00:00.000Z",
       lastTurn: completed("t1"),
     }),
-    makeSession("s_default_new", { cwd: defaultDir, updatedAt: "2026-12-17T03:00:00.000Z" }),
+    makeSession("s_default_new", {
+      cwd: defaultDir,
+      updatedAt: "2026-12-17T03:00:00.000Z",
+    }),
+    makeSession("s_archived", {
+      cwd: projectDir,
+      workspaceId: "w_project",
+      archived: true,
+      updatedAt: "2026-12-17T05:00:00.000Z",
+    }),
   ];
   const workspaces = buildWorkspaces({
+    workspaces: workspaceMetas,
     sessions,
-    extraWorkspaces: [extraDir],
-    defaultWorkspace: defaultDir,
+    seenTurns: {},
   });
   assert.deepEqual(
     workspaces.map((workspace) => workspace.label),
-    ["project", "默认目录", "extra"],
+    ["默认目录", "extra", "项目"],
   );
   assert.deepEqual(
-    workspaces[1].sessions.map((item) => item.session.id),
+    workspaces[0].sessions.map((item) => item.session.id),
     ["s_default_new", "s_default_old"],
   );
-  assert.equal(workspaces[2].sessions.length, 0);
+  assert.equal(workspaces[1].sessions.length, 0);
+  assert.deepEqual(
+    workspaces[2].archivedSessions.map((item) => item.session.id),
+    ["s_archived"],
+  );
+  assert.equal(workspaces[2].sessions.length, 1);
 
-  const seen = baselineSeenTurns(sessions);
+  const seen = markSessionSeen({}, sessions[1]);
   assert.deepEqual(seen, { s_project: "t1" });
   assert.equal(isUnreadCompleted(sessions[1], seen), false);
+  assert.equal(isUnreadCompleted(sessions[1], {}), true);
 
   const running = makeSession("s_run", { status: "running" });
   const blocked = makeSession("s_blocked", { status: "blocked" });
@@ -198,11 +218,11 @@ test("workspace grouping, rings, and seen-turn bookkeeping follow the status pri
   assert.equal(sessionIndicator(cancel, {}), "idle");
   assert.equal(sessionIndicator(makeSession("s_unknown", { status: "unknown" }), {}), "unknown");
 
-  const cleared = markWorkspaceSeen({}, [unread, cancel, running], "d:\\WORK\\default");
-  assert.deepEqual(cleared, { s_done: "t2" });
   const alreadySeen = { s_done: "t2" };
   assert.equal(markSessionSeen(alreadySeen, unread), alreadySeen);
   assert.deepEqual(markSessionSeen({}, unread), { s_done: "t2" });
+  assert.deepEqual(markSessionSeen({}, cancel), {});
+  assert.deepEqual(markSessionSeen({}, running), {});
   assert.deepEqual(
     pruneSeenTurns({ s_done: "t2", s_gone: "t9" }, [unread, cancel]),
     { s_done: "t2" },

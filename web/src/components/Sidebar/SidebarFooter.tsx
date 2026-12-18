@@ -1,30 +1,35 @@
-import type { ServiceInfo } from "../../types.ts";
+import type { ConnectionStatus } from "../../types.ts";
 import { Icon } from "../Icons.tsx";
 
 export function SidebarFooter({
-  info,
-  hostAvailable,
+  connectionStatus,
+  onOpenSettings,
 }: {
-  info: ServiceInfo | null;
-  hostAvailable: boolean;
+  connectionStatus: ConnectionStatus;
+  onOpenSettings: () => void;
 }) {
-  const modelName =
-    info?.host?.status === "running" && typeof info.host.model === "string"
-      ? info.host.model
-      : "default";
   return (
     <div className="side-foot">
-      <span
-        className={`foot-group${hostAvailable ? "" : " unavailable"}`}
-        title={hostAvailable ? "hibo Host 运行中" : "hibo Host 不可用"}
+      <button
+        className="settings-entry"
+        type="button"
+        title="设置"
+        aria-label="设置"
+        onClick={onOpenSettings}
       >
-        <span className="status-dot" />
-        <Icon name="server" />
-      </span>
-      <span className="foot-model" title="当前模型">
-        <Icon name="cpu" />
-        <code>{modelName}</code>
-      </span>
+        <Icon name="settings" />
+        <span>设置</span>
+      </button>
+      {connectionStatus !== "connected" ? (
+        <span
+          className={`conn-status ${connectionStatus}`}
+          role="status"
+          title={connectionStatus === "disconnected" ? "连接已断开" : "已重新连接"}
+        >
+          <span className="status-dot" />
+          <span>{connectionStatus === "disconnected" ? "连接已断开" : "已重新连接"}</span>
+        </span>
+      ) : null}
     </div>
   );
 }

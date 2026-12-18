@@ -22,6 +22,7 @@ hips init [--provider <openai-compatible|anthropic>] [--base-url <url>] [--model
 ```
 
 - 创建 `.hips` 目录布局：`skills/`、`workspace/`、`run/`、`logs/`、`app/session-meta/`。
+- 写入内置 Skill `skills/hips-workspace-tools/SKILL.md`（已存在时不覆盖），让 hibo Agent 通过本 CLI 管理工作区与会话。
 - 写入唯一 `config.toml`，模型名为 `default`。
 - `provider` 缺省 `openai-compatible`。`base-url` 和 `model` 必填。`api-key` 可留空，用于本地模型。
 - 缺参数时在交互式终端提示输入。非交互终端缺必填参数时报错，退出码 1。
@@ -76,6 +77,41 @@ hips chat [--session <id>] [--cwd <dir>]
 - 服务未运行时自动拉起。
 - 输出到标准输出。
 
+### `hips workspace`
+
+工作区管理命令，服务未运行时自动拉起：
+
+```text
+hips workspace list
+hips workspace create --path <绝对路径> [--name <名称>]
+hips workspace rename <工作区ID> --name <名称>
+hips workspace set-path <工作区ID> --path <绝对路径>
+hips workspace delete <工作区ID>
+hips workspace sessions <工作区ID>
+```
+
+- `create` 的路径必须是已存在的目录；新工作区排在最前。`name` 可省略或为空，展示时回退为目录名。
+- `rename` 的 `--name` 可为空字符串（回退为目录名）。
+- `set-path` 同步更新该工作区会话的工作目录。
+- `delete` 会终止并清理该工作区全部会话；默认工作区不能删除。
+- `sessions` 列出该工作区全部会话（含归档会话），包含归档列。
+
+### `hips session`
+
+会话管理命令，服务未运行时自动拉起：
+
+```text
+hips session create --workspace <工作区ID> [--title <标题>]
+hips session rename <会话ID> <新标题>
+hips session archive <会话ID>
+hips session unarchive <会话ID>
+hips session delete <会话ID>
+```
+
+- `create` 在指定工作区创建会话。
+- `archive` / `unarchive` 修改归档标记，归档会话从默认列表隐藏。
+- `delete` 直接终止运行并清理执行数据。
+
 ### `hips restart`
 
 - 请求本地服务重启唯一 hibo Host，使 `config.toml` 和 `skills/` 变更生效。
@@ -93,7 +129,7 @@ hips chat [--session <id>] [--cwd <dir>]
 
 ## 3. 服务自动拉起
 
-- `run`、`chat`、`sessions`、`restart` 发现服务未运行时启动。`stop` 不自动启动服务。
+- `run`、`chat`、`sessions`、`workspace`、`session`、`restart` 发现服务未运行时启动。`stop` 不自动启动服务。
 
 ```text
 node <package>/dist/service/main.js --home <home>

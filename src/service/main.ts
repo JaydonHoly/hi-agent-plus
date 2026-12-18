@@ -9,6 +9,7 @@ import { startApiServer, type ApiServerHandle } from "./http-api.js";
 import { ensureLayout, isProfileInitialized } from "./profile.js";
 import { ServiceInstance } from "./service-instance.js";
 import { SessionMetaStore } from "./session-meta.js";
+import { WorkspaceStore } from "./workspace-store.js";
 
 export interface RunServiceOptions {
   home?: string;
@@ -61,8 +62,15 @@ export async function runService(options: RunServiceOptions = {}): Promise<void>
     logger.info(`service starting: home=${paths.home}`);
     await hostManager.start();
     hostStarted = true;
-    const store = new SessionMetaStore(paths, logger, paths.workspaceDir);
-    const agentService = new AgentService({ paths, store, hostManager, logger });
+    const workspaceStore = new WorkspaceStore(paths, logger);
+    const store = new SessionMetaStore(paths, logger, workspaceStore);
+    const agentService = new AgentService({
+      paths,
+      store,
+      workspaceStore,
+      hostManager,
+      logger,
+    });
     api = await startApiServer({
       token: instance.token,
       agentService,

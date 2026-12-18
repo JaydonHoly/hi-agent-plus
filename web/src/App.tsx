@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { AgentController, type AppState } from "./app/AgentController.ts";
 import { buildWorkspaces, type StorageLike } from "./core/workspaces.ts";
-import { pathKey, workspaceLabel } from "./core/format.ts";
+import { pathKey, workspaceDisplayLabel } from "./core/format.ts";
 import type { BootInfo } from "./types.ts";
 import { Sidebar } from "./components/Sidebar/Sidebar.tsx";
 import { Conversation } from "./components/Conversation/Conversation.tsx";
 import { Composer } from "./components/Composer/Composer.tsx";
 import { DialogHost } from "./components/Overlays/DialogHost.tsx";
 import { ToastHost } from "./components/Overlays/ToastHost.tsx";
+import { AddWorkspaceDialog } from "./components/Overlays/AddWorkspaceDialog.tsx";
+import { SettingsDialog } from "./components/Overlays/SettingsDialog.tsx";
 
 function browserStorage(): StorageLike {
   return {
@@ -41,10 +43,11 @@ const EMPTY_STATE: AppState = {
   info: null,
   hostAvailable: true,
   hostMessage: "",
+  connectionStatus: "connected",
   sessions: [],
-  extraWorkspaces: [],
+  workspaces: [],
   seenTurns: {},
-  active: { mode: "draft", cwd: "", sessionId: null },
+  active: { mode: "draft", cwd: "", sessionId: null, workspaceId: null },
   activeMeta: null,
   sessionStatus: "idle",
   blockedInfo: null,
@@ -59,6 +62,8 @@ const EMPTY_STATE: AppState = {
   composerFocusSignal: 0,
   toasts: [],
   dialog: null,
+  addWorkspaceOpen: false,
+  settingsOpen: false,
 };
 
 function noopSubscribe(): () => void {
@@ -89,11 +94,11 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
   const workspaces = useMemo(
     () =>
       buildWorkspaces({
+        workspaces: state.workspaces,
         sessions: state.sessions,
-        extraWorkspaces: state.extraWorkspaces,
-        defaultWorkspace: state.info?.defaultWorkspace ?? state.active.cwd,
+        seenTurns: state.seenTurns,
       }),
-    [state.sessions, state.extraWorkspaces, state.info?.defaultWorkspace, state.active.cwd],
+    [state.workspaces, state.sessions, state.seenTurns],
   );
 
   const actions = useMemo(() => {
@@ -103,8 +108,15 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       selectSession: (id: string) => void controller.selectSession(id),
       renameSession: (id: string) => void controller.renameSession(id),
       deleteSession: (id: string) => void controller.deleteSession(id),
-      addWorkspace: () => void controller.addWorkspace(),
-      markWorkspaceSeen: (path: string) => controller.markSeenWorkspace(path),
+      archiveSession: (id: string) => void controller.archiveSession(id),
+      unarchiveSession: (id: string) => void controller.unarchiveSession(id),
+      openAddWorkspace: () => controller.openAddWorkspace(),
+      closeAddWorkspace: () => controller.closeAddWorkspace(),
+      createWorkspace: (input: { path: string; name?: string }) => controller.createWorkspace(input),
+      browseDirectories: (path?: string) => controller.browseDirectories(path),
+      renameWorkspace: (id: string) => void controller.renameWorkspace(id),
+      deleteWorkspace: (id: string) => void controller.deleteWorkspace(id),
+      reorderWorkspaces: (ids: string[]) => void controller.reorderWorkspaces(ids),
       restartHost: () => void controller.restartHost(),
       resume: () => void controller.resumeBlocked(),
       cancel: () => void controller.stopActive(),
@@ -117,6 +129,8 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       info: (text: string) => controller.showToast(text),
       dismissToast: (id: string) => controller.removeToast(id),
       resolveDialog: (value: string | boolean | null) => controller.resolveDialog(value),
+      openSettings: () => controller.openSettings(),
+      closeSettings: () => controller.closeSettings(),
     };
   }, [controller]);
 
@@ -162,6 +176,12 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       : "default";
   const contextKey = `${state.active.mode}:${state.active.sessionId ?? cwd}`;
   const activePathKey = state.active.mode === "session" ? pathKey(state.activeMeta?.workingDirectory ?? cwd) : cwd ? pathKey(cwd) : null;
+  const cwdWorkspace = cwd
+    ? state.workspaces.find((workspace) => pathKey(workspace.path) === pathKey(cwd))
+    : undefined;
+  const workspaceName = cwd
+    ? workspaceDisplayLabel(cwdWorkspace?.name ?? "", cwdWorkspace?.path ?? cwd)
+    : "";
 
   return (
     <>
@@ -171,14 +191,18 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
           activeSessionId={state.active.mode === "session" ? state.active.sessionId : null}
           activePathKey={activePathKey}
           seenTurns={state.seenTurns}
-          info={state.info}
-          hostAvailable={state.hostAvailable}
+          connectionStatus={state.connectionStatus}
           onNewSession={actions.newSession}
           onSelectSession={actions.selectSession}
           onRenameSession={actions.renameSession}
           onDeleteSession={actions.deleteSession}
-          onAddWorkspace={actions.addWorkspace}
-          onWorkspaceSeen={actions.markWorkspaceSeen}
+          onArchiveSession={actions.archiveSession}
+          onUnarchiveSession={actions.unarchiveSession}
+          onAddWorkspace={actions.openAddWorkspace}
+          onRenameWorkspace={actions.renameWorkspace}
+          onDeleteWorkspace={actions.deleteWorkspace}
+          onReorderWorkspaces={actions.reorderWorkspaces}
+          onOpenSettings={actions.openSettings}
         />
         <main className="main">
           <Conversation
@@ -212,7 +236,7 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
               hostAvailable={state.hostAvailable}
               submitting={state.submitting}
               loadingSession={state.loadingSession}
-              workspaceName={cwd ? workspaceLabel(cwd, state.info?.defaultWorkspace ?? cwd) : ""}
+              workspaceName={workspaceName}
               workspacePath={cwd}
               modelName={modelName}
               attachments={state.attachments}
@@ -223,6 +247,18 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       </div>
       <ToastHost toasts={state.toasts} onDismiss={actions.dismissToast} />
       <DialogHost dialog={state.dialog} onResolve={actions.resolveDialog} />
+      <AddWorkspaceDialog
+        open={state.addWorkspaceOpen}
+        defaultPath={state.info?.defaultWorkspace ?? ""}
+        onClose={actions.closeAddWorkspace}
+        onCreate={actions.createWorkspace}
+        onBrowse={actions.browseDirectories}
+      />
+      <SettingsDialog
+        open={state.settingsOpen}
+        info={state.info}
+        onClose={actions.closeSettings}
+      />
     </>
   );
 }

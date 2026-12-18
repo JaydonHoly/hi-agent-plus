@@ -1,6 +1,7 @@
 import type {
   ApiErrorEnvelope,
   AttachmentRecord,
+  DirectoryListing,
   EventBatch,
   MessageReceipt,
   ServiceInfo,
@@ -8,6 +9,7 @@ import type {
   SessionMeta,
   SessionSummary,
   TurnEvent,
+  WorkspaceMeta,
 } from "../types.ts";
 
 export class ApiError extends Error {
@@ -62,10 +64,26 @@ async function responseError(response: Response): Promise<ApiError> {
 export interface HipsApi {
   getInfo(): Promise<ServiceInfo>;
   listSessions(): Promise<SessionSummary[]>;
-  createSession(input: { title?: string; cwd?: string }): Promise<SessionMeta>;
+  createSession(input: {
+    title?: string;
+    cwd?: string;
+    workspaceId?: string;
+  }): Promise<SessionMeta>;
   getSession(id: string): Promise<SessionDetail>;
-  renameSession(id: string, title: string): Promise<SessionMeta>;
+  updateSession(
+    id: string,
+    patch: { title?: string; archived?: boolean },
+  ): Promise<SessionMeta>;
   deleteSession(id: string): Promise<void>;
+  listWorkspaces(): Promise<WorkspaceMeta[]>;
+  createWorkspace(input: { path: string; name?: string }): Promise<WorkspaceMeta>;
+  updateWorkspace(
+    id: string,
+    patch: { name?: string; path?: string },
+  ): Promise<WorkspaceMeta>;
+  deleteWorkspace(id: string): Promise<void>;
+  reorderWorkspaces(ids: string[]): Promise<WorkspaceMeta[]>;
+  listDirectories(path?: string): Promise<DirectoryListing>;
   submitMessage(
     id: string,
     payload: {
@@ -168,9 +186,10 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
       return Array.isArray(body?.sessions) ? body.sessions : [];
     },
     async createSession(input) {
-      const payload: { title?: string; cwd?: string } = {};
+      const payload: { title?: string; cwd?: string; workspaceId?: string } = {};
       if (input.title !== undefined) payload.title = input.title;
       if (input.cwd !== undefined) payload.cwd = input.cwd;
+      if (input.workspaceId !== undefined) payload.workspaceId = input.workspaceId;
       const body = await request<{ session: SessionMeta }>("POST", "/v1/sessions", {
         body: payload,
       });
@@ -179,13 +198,46 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
     async getSession(id) {
       return request<SessionDetail>("GET", `/v1/sessions/${encodeURIComponent(id)}`);
     },
-    async renameSession(id, title) {
+    async updateSession(id, patch) {
       const body = await request<{ session: SessionMeta }>(
         "PATCH",
         `/v1/sessions/${encodeURIComponent(id)}`,
-        { body: { title } },
+        { body: patch },
       );
       return body.session;
+    },
+    async listWorkspaces() {
+      const body = await request<{ workspaces?: WorkspaceMeta[] }>("GET", "/v1/workspaces");
+      return Array.isArray(body?.workspaces) ? body.workspaces : [];
+    },
+    async createWorkspace(input) {
+      const body = await request<{ workspace: WorkspaceMeta }>("POST", "/v1/workspaces", {
+        body: input,
+      });
+      return body.workspace;
+    },
+    async updateWorkspace(id, patch) {
+      const body = await request<{ workspace: WorkspaceMeta }>(
+        "PATCH",
+        `/v1/workspaces/${encodeURIComponent(id)}`,
+        { body: patch },
+      );
+      return body.workspace;
+    },
+    async deleteWorkspace(id) {
+      await request<null>("DELETE", `/v1/workspaces/${encodeURIComponent(id)}`);
+    },
+    async reorderWorkspaces(ids) {
+      const body = await request<{ workspaces?: WorkspaceMeta[] }>(
+        "PUT",
+        "/v1/workspaces/order",
+        { body: { ids } },
+      );
+      return Array.isArray(body?.workspaces) ? body.workspaces : [];
+    },
+    async listDirectories(path) {
+      const query = path ? `?path=${encodeURIComponent(path)}` : "";
+      return request<DirectoryListing>("GET", `/v1/fs/directories${query}`);
     },
     async deleteSession(id) {
       await request<null>("DELETE", `/v1/sessions/${encodeURIComponent(id)}`);

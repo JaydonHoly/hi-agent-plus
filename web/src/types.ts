@@ -13,11 +13,33 @@ export interface LastTurnSummary {
   endedAt: string;
 }
 
+export interface WorkspaceMeta {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  path: string;
+  createdAt: string;
+}
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+}
+
+export interface DirectoryListing {
+  path: string;
+  parent: string | null;
+  roots: string[];
+  entries: DirectoryEntry[];
+}
+
 export interface SessionMeta {
   schemaVersion: number;
   id: string;
   title: string;
   workingDirectory: string;
+  workspaceId: string;
+  archived: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -147,3 +169,5 @@ export interface BlockedInfo {
   message: string;
   retryable: boolean;
 }
+
+export type ConnectionStatus = "connected" | "disconnected" | "restored";

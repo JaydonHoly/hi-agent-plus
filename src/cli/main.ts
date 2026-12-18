@@ -11,8 +11,10 @@ import {
   commandRestart,
   commandRun,
   commandServe,
+  commandSession,
   commandSessions,
   commandStop,
+  commandWorkspace,
 } from "./commands.js";
 import { CliError } from "./local-client.js";
 
@@ -89,6 +91,10 @@ export async function main(argv: string[]): Promise<number> {
         return await commandChat(home, args);
       case "sessions":
         return await commandSessions(home, args);
+      case "workspace":
+        return await commandWorkspace(home, args);
+      case "session":
+        return await commandSession(home, args);
       case "restart":
         return await commandRestart(home, args);
       case "stop":

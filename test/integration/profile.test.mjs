@@ -32,6 +32,12 @@ test("initProfile writes one config and creates the directory layout", (t) => {
   ]) {
     assert.equal(fs.statSync(dir).isDirectory(), true, dir);
   }
+  const skillFile = path.join(paths.skillsDir, "hips-workspace-tools", "SKILL.md");
+  assert.equal(fs.existsSync(skillFile), true);
+  const skill = fs.readFileSync(skillFile, "utf8");
+  assert.match(skill, /name: hips-workspace-tools/);
+  assert.match(skill, /hips workspace create/);
+  assert.match(skill, /hips session archive/);
   const config = fs.readFileSync(paths.configFile, "utf8");
   assert.match(config, /^version = 1$/m);
   assert.match(config, /^\[agent\]$/m);

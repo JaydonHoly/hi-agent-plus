@@ -11,23 +11,18 @@ import {
 import {
   autoTitle,
   errorText,
-  isAbsolutePath,
-  normalizePath,
   pathKey,
+  workspaceDisplayLabel,
 } from "../core/format.ts";
 import {
-  baselineSeenTurns,
   lastTurnFromSnapshot,
   loadActiveSession,
-  loadExtraWorkspaces,
   loadResumedTurns,
   loadSeenTurns,
   markSessionSeen,
-  markWorkspaceSeen,
   pruneResumedTurns,
   pruneSeenTurns,
   saveActiveSession,
-  saveExtraWorkspaces,
   saveResumedTurns,
   saveSeenTurns,
   type ResumedTurnMarker,
@@ -40,7 +35,9 @@ import type {
   BlockedInfo,
   BootInfo,
   ConfirmDialogState,
+  ConnectionStatus,
   DialogState,
+  DirectoryListing,
   EventBatch,
   LastTurnSummary,
   PromptDialogState,
@@ -52,12 +49,14 @@ import type {
   ToastItem,
   ToastKind,
   TurnEvent,
+  WorkspaceMeta,
 } from "../types.ts";
 
 export interface ActiveState {
   mode: "draft" | "session";
   cwd: string;
   sessionId: string | null;
+  workspaceId: string | null;
 }
 
 export interface AppState {
@@ -66,8 +65,9 @@ export interface AppState {
   info: ServiceInfo | null;
   hostAvailable: boolean;
   hostMessage: string;
+  connectionStatus: ConnectionStatus;
   sessions: SessionSummary[];
-  extraWorkspaces: string[];
+  workspaces: WorkspaceMeta[];
   seenTurns: SeenTurns;
   active: ActiveState;
   activeMeta: SessionMeta | null;
@@ -84,6 +84,8 @@ export interface AppState {
   composerFocusSignal: number;
   toasts: ToastItem[];
   dialog: DialogState | null;
+  addWorkspaceOpen: boolean;
+  settingsOpen: boolean;
 }
 
 type PromptOptions = Omit<PromptDialogState, "kind" | "id">;
@@ -149,6 +151,7 @@ export class AgentController {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private infoTimer: ReturnType<typeof setInterval> | null = null;
   private toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private connectionTimer: ReturnType<typeof setTimeout> | null = null;
   private dialogResolver: ((value: string | boolean | null) => void) | null = null;
   private pendingIdentity: { key: string; clientId: string } | null = null;
   private resumedTurns: ResumedTurnMarkers = {};
@@ -176,10 +179,11 @@ export class AgentController {
       info: null,
       hostAvailable: true,
       hostMessage: "",
+      connectionStatus: "connected",
       sessions: [],
-      extraWorkspaces: [],
+      workspaces: [],
       seenTurns: {},
-      active: { mode: "draft", cwd: "", sessionId: null },
+      active: { mode: "draft", cwd: "", sessionId: null, workspaceId: null },
       activeMeta: null,
       sessionStatus: "idle",
       blockedInfo: null,
@@ -194,6 +198,8 @@ export class AgentController {
       composerFocusSignal: 0,
       toasts: [],
       dialog: null,
+      addWorkspaceOpen: false,
+      settingsOpen: false,
     };
   }
 
@@ -260,7 +266,8 @@ export class AgentController {
   }
 
   private defaultCwd(): string {
-    return this.state.info?.defaultWorkspace || this.state.active.cwd || "";
+    const fallback = this.state.workspaces.find((item) => item.id === "default")?.path;
+    return fallback || this.state.info?.defaultWorkspace || this.state.active.cwd || "";
   }
 
   private setResumedMarker(sessionId: string, marker: ResumedTurnMarker): void {
@@ -316,20 +323,42 @@ export class AgentController {
   private applyInfo(info: ServiceInfo): boolean {
     const wasAvailable = this.state.hostAvailable;
     const running = info?.host?.status === "running";
-    this.set({
+    const patch: Partial<AppState> = {
       info,
       hostAvailable: running,
       hostMessage: running ? "" : info?.host?.message ?? "无法连接 hibo Host",
-    });
+    };
+    if (!running) {
+      this.clearConnectionTimer();
+      patch.connectionStatus = "disconnected";
+    } else if (!wasAvailable) {
+      patch.connectionStatus = "restored";
+      this.scheduleConnectedReset();
+    }
+    this.set(patch);
     return wasAvailable !== running;
   }
 
-  markSeenWorkspace(path: string): void {
-    const next = markWorkspaceSeen(this.state.seenTurns, this.state.sessions, path);
-    if (next !== this.state.seenTurns) {
-      saveSeenTurns(this.storage, next);
-      this.set({ seenTurns: next });
+  private markHostUnavailable(message: string): void {
+    this.clearConnectionTimer();
+    this.set({ hostAvailable: false, hostMessage: message, connectionStatus: "disconnected" });
+  }
+
+  private clearConnectionTimer(): void {
+    if (this.connectionTimer !== null) {
+      clearTimeout(this.connectionTimer);
+      this.connectionTimer = null;
     }
+  }
+
+  private scheduleConnectedReset(): void {
+    this.clearConnectionTimer();
+    this.connectionTimer = setTimeout(() => {
+      this.connectionTimer = null;
+      if (!this.disposed && this.state.connectionStatus === "restored") {
+        this.set({ connectionStatus: "connected" });
+      }
+    }, 3500);
   }
 
   startNewDraft(cwd: string, options: { focus?: boolean } = {}): void {
@@ -337,8 +366,17 @@ export class AgentController {
     this.stopStream();
     this.pendingIdentity = null;
     saveActiveSession(this.storage, null);
+    const fallbackCwd = cwd || this.defaultCwd();
+    const workspace = this.state.workspaces.find(
+      (item) => pathKey(item.path) === pathKey(fallbackCwd),
+    );
     const patch: Partial<AppState> = {
-      active: { mode: "draft", cwd: cwd || this.defaultCwd(), sessionId: null },
+      active: {
+        mode: "draft",
+        cwd: workspace?.path ?? fallbackCwd,
+        sessionId: null,
+        workspaceId: workspace?.id ?? null,
+      },
       activeMeta: null,
       sessionStatus: "idle",
       blockedInfo: null,
@@ -395,7 +433,7 @@ export class AgentController {
         }
       } catch (error) {
         if (isHostFailure(error)) {
-          this.set({ hostAvailable: false, hostMessage: error.message });
+          this.markHostUnavailable(error.message);
         }
       }
       if (this.disposed || epoch !== this.contextEpoch) return;
@@ -426,7 +464,7 @@ export class AgentController {
       if (controller.signal.aborted || epoch !== this.contextEpoch || this.disposed) return;
       this.streamController = null;
       if (isHostFailure(error)) {
-        this.set({ hostAvailable: false, hostMessage: error.message });
+        this.markHostUnavailable(error.message);
       }
       this.scheduleReconnect(sessionId, epoch, Math.min(attempt + 1, 4));
     }
@@ -515,15 +553,22 @@ export class AgentController {
       this.showToast("会话不存在", "error");
       return;
     }
+    if (summary.session.archived) {
+      this.showToast("会话已归档，先取消归档再打开", "info");
+      return;
+    }
     this.contextEpoch += 1;
     const epoch = this.contextEpoch;
     this.stopStream();
     this.pendingIdentity = null;
     saveActiveSession(this.storage, id);
-    const seen = markWorkspaceSeen(this.state.seenTurns, this.state.sessions, summary.session.workingDirectory);
-    if (seen !== this.state.seenTurns) saveSeenTurns(this.storage, seen);
     this.set({
-      active: { mode: "session", sessionId: id, cwd: summary.session.workingDirectory },
+      active: {
+        mode: "session",
+        sessionId: id,
+        cwd: summary.session.workingDirectory,
+        workspaceId: summary.session.workspaceId,
+      },
       activeMeta: summary.session,
       sessionStatus:
         summary.status === "blocked" && this.resumedTurns[id] ? "running" : summary.status,
@@ -535,7 +580,6 @@ export class AgentController {
       submitting: false,
       attachments: [],
       composerText: "",
-      seenTurns: seen,
     });
     try {
       const [detail, batch] = await Promise.all([
@@ -566,8 +610,24 @@ export class AgentController {
           item.session.id === id ? { ...item, status } : item,
         );
       }
+      const selected = sessions.find((item) => item.session.id === id);
+      let seenTurns = this.state.seenTurns;
+      if (selected) {
+        const marked = markSessionSeen(seenTurns, selected);
+        if (marked !== seenTurns) {
+          seenTurns = marked;
+          saveSeenTurns(this.storage, seenTurns);
+        }
+      }
+      const hostUnavailable = detail.status === "unknown";
+      if (hostUnavailable) this.clearConnectionTimer();
       this.set({
-        active: { mode: "session", sessionId: id, cwd: detail.session.workingDirectory },
+        active: {
+          mode: "session",
+          sessionId: id,
+          cwd: detail.session.workingDirectory,
+          workspaceId: detail.session.workspaceId,
+        },
         activeMeta: detail.session,
         sessionStatus: status,
         blockedInfo,
@@ -575,22 +635,21 @@ export class AgentController {
         transcriptVersion: this.state.transcriptVersion + 1,
         cursor,
         sessions,
+        seenTurns,
         loadingSession: false,
-        hostAvailable: detail.status === "unknown" ? false : this.state.hostAvailable,
+        hostAvailable: hostUnavailable ? false : this.state.hostAvailable,
         hostMessage:
-          detail.status === "unknown" && !this.state.hostMessage
+          hostUnavailable && !this.state.hostMessage
             ? "无法获取会话快照"
             : this.state.hostMessage,
+        connectionStatus: hostUnavailable ? "disconnected" : this.state.connectionStatus,
       });
       this.ensureStream(id, epoch);
     } catch (error) {
       if (this.disposed || epoch !== this.contextEpoch) return;
       if (isHostFailure(error)) {
-        this.set({
-          loadingSession: false,
-          hostAvailable: false,
-          hostMessage: error.message,
-        });
+        this.set({ loadingSession: false });
+        this.markHostUnavailable(error.message);
         this.ensureStream(id, epoch);
       } else {
         this.set({ loadingSession: false });
@@ -604,7 +663,10 @@ export class AgentController {
     this.refreshInFlight = true;
     const previousIds = new Set(this.state.sessions.map((item) => item.session.id));
     try {
-      let sessions = await this.api.listSessions();
+      let [sessions, workspaces] = await Promise.all([
+        this.api.listSessions(),
+        this.api.listWorkspaces(),
+      ]);
       if (this.disposed) return;
       const activeId =
         this.state.active.mode === "session" && this.state.active.sessionId
@@ -619,17 +681,57 @@ export class AgentController {
       this.syncResumedMarkers(sessions);
       this.clearStaleResumedMarkers(sessions);
       const pruned = pruneSeenTurns(this.state.seenTurns, sessions);
-      const patch: Partial<AppState> = { sessions };
+      const patch: Partial<AppState> = { sessions, workspaces };
       if (pruned !== this.state.seenTurns) {
         patch.seenTurns = pruned;
         saveSeenTurns(this.storage, pruned);
       }
+      if (this.state.active.mode === "draft") {
+        const draftWorkspaceId = this.state.active.workspaceId;
+        if (draftWorkspaceId) {
+          const workspace = workspaces.find((item) => item.id === draftWorkspaceId);
+          if (!workspace) {
+            this.set(patch);
+            this.startNewDraft(this.defaultCwd(), { focus: false });
+            this.showToast("当前工作区已删除", "info");
+            return;
+          }
+          if (workspace.path !== this.state.active.cwd) {
+            patch.active = {
+              ...this.state.active,
+              cwd: workspace.path,
+              workspaceId: workspace.id,
+            };
+          }
+        } else if (this.state.active.cwd) {
+          const workspace = workspaces.find(
+            (item) => pathKey(item.path) === pathKey(this.state.active.cwd),
+          );
+          if (!workspace) {
+            this.set(patch);
+            this.startNewDraft(this.defaultCwd(), { focus: false });
+            this.showToast("当前工作区已删除", "info");
+            return;
+          }
+          patch.active = {
+            ...this.state.active,
+            cwd: workspace.path,
+            workspaceId: workspace.id,
+          };
+        }
+      }
       let ensureStreamId: string | null = null;
       if (activeId) {
         let summary = sessions.find((item) => item.session.id === activeId);
+        if (summary?.session.archived) {
+          this.set(patch);
+          this.startNewDraft(this.defaultCwd(), { focus: false });
+          this.showToast("当前会话已归档", "info");
+          return;
+        }
         if (!summary) {
           if (previousIds.has(activeId)) {
-            this.refreshInFlight = false;
+            this.set(patch);
             this.startNewDraft(this.defaultCwd(), { focus: false });
             this.showToast("当前会话已不存在", "info");
             return;
@@ -638,13 +740,15 @@ export class AgentController {
           const activeMeta = this.state.activeMeta;
           if (
             summary.session.title !== activeMeta?.title ||
-            summary.session.workingDirectory !== activeMeta?.workingDirectory
+            summary.session.workingDirectory !== activeMeta?.workingDirectory ||
+            summary.session.workspaceId !== activeMeta?.workspaceId
           ) {
             patch.activeMeta = summary.session;
             patch.active = {
               mode: "session",
               sessionId: activeId,
               cwd: summary.session.workingDirectory,
+              workspaceId: summary.session.workspaceId,
             };
           }
           const marker = this.resumedTurns[activeId];
@@ -690,8 +794,8 @@ export class AgentController {
       if (ensureStreamId) this.ensureStream(ensureStreamId, this.contextEpoch);
     } catch (error) {
       if (this.disposed) return;
-      if (isHostFailure(error) && this.state.hostAvailable) {
-        this.set({ hostAvailable: false, hostMessage: error.message });
+      if (isHostFailure(error)) {
+        this.markHostUnavailable(error.message);
       }
     } finally {
       this.refreshInFlight = false;
@@ -713,8 +817,8 @@ export class AgentController {
       }
     } catch (error) {
       if (this.disposed) return;
-      if (isHostFailure(error) && this.state.hostAvailable) {
-        this.set({ hostAvailable: false, hostMessage: error.message });
+      if (isHostFailure(error)) {
+        this.markHostUnavailable(error.message);
       }
     } finally {
       this.infoInFlight = false;
@@ -754,7 +858,12 @@ export class AgentController {
       }
       this.set({
         activeMeta: detail.session,
-        active: { mode: "session", sessionId: id, cwd: detail.session.workingDirectory },
+        active: {
+          mode: "session",
+          sessionId: id,
+          cwd: detail.session.workingDirectory,
+          workspaceId: detail.session.workspaceId,
+        },
         sessionStatus: status,
         blockedInfo,
         cursor,
@@ -765,7 +874,7 @@ export class AgentController {
     } catch (error) {
       if (this.disposed || epoch !== this.contextEpoch) return;
       if (isHostFailure(error)) {
-        this.set({ hostAvailable: false, hostMessage: error.message });
+        this.markHostUnavailable(error.message);
         this.ensureStream(id, epoch);
       } else {
         this.showToast(errorText(error), "error");
@@ -826,8 +935,12 @@ export class AgentController {
     try {
       let sessionId = this.state.active.sessionId;
       if (this.state.active.mode === "draft") {
+        const cwd = this.state.active.cwd;
+        const workspace =
+          this.state.workspaces.find((item) => item.id === this.state.active.workspaceId) ??
+          this.state.workspaces.find((item) => pathKey(item.path) === pathKey(cwd));
         const meta = await this.api.createSession({
-          cwd: this.state.active.cwd,
+          ...(workspace ? { workspaceId: workspace.id } : { cwd }),
           title: autoTitle(text, ready),
         });
         if (this.disposed) return;
@@ -841,7 +954,12 @@ export class AgentController {
         saveActiveSession(this.storage, meta.id);
         this.set({
           sessions,
-          active: { mode: "session", sessionId: meta.id, cwd: meta.workingDirectory },
+          active: {
+            mode: "session",
+            sessionId: meta.id,
+            cwd: meta.workingDirectory,
+            workspaceId: meta.workspaceId,
+          },
           activeMeta: meta,
           sessionStatus: "idle",
           blockedInfo: null,
@@ -879,7 +997,7 @@ export class AgentController {
       this.set({ submitting: false });
       this.showToast(errorText(error), "error");
       if (isHostFailure(error)) {
-        this.set({ hostAvailable: false, hostMessage: error.message });
+        this.markHostUnavailable(error.message);
       }
     }
   }
@@ -993,7 +1111,7 @@ export class AgentController {
     });
     if (!title || title === summary.session.title || this.disposed) return;
     try {
-      const meta = await this.api.renameSession(id, title);
+      const meta = await this.api.updateSession(id, { title });
       if (this.disposed) return;
       const sessions = this.state.sessions.map((item) =>
         item.session.id === id ? { ...item, session: meta } : item,
@@ -1001,7 +1119,12 @@ export class AgentController {
       const patch: Partial<AppState> = { sessions };
       if (this.state.active.mode === "session" && this.state.active.sessionId === id) {
         patch.activeMeta = meta;
-        patch.active = { mode: "session", sessionId: id, cwd: meta.workingDirectory };
+        patch.active = {
+          mode: "session",
+          sessionId: id,
+          cwd: meta.workingDirectory,
+          workspaceId: meta.workspaceId,
+        };
       }
       this.set(patch);
     } catch (error) {
@@ -1014,7 +1137,7 @@ export class AgentController {
     if (!summary) return;
     const confirmed = await this.askConfirm({
       title: "删除会话",
-      message: `删除「${summary.session.title}」？\n\n将先取消在途 Turn，再清理该会话的执行数据。共享记忆和工作目录文件不会删除。`,
+      message: `删除「${summary.session.title}」？\n\n将立即终止运行中的 Turn，并清理该会话的执行数据。共享记忆和工作目录文件不会删除。`,
       confirmLabel: "删除",
       cancelLabel: "取消",
       danger: true,
@@ -1039,38 +1162,147 @@ export class AgentController {
     }
   }
 
-  async addWorkspace(): Promise<void> {
-    const value = await this.askPrompt({
-      title: "添加工作区",
-      label: "工作区路径",
-      value: "",
-      placeholder: "D:\\projects\\my-app",
-      hint: "输入已存在的绝对路径。之后在该工作区新建会话时，会作为工具的工作目录。",
-      confirmLabel: "添加",
-      mono: true,
-      validate(input) {
-        if (!input) return "路径不能为空";
-        if (!isAbsolutePath(input)) return "请输入绝对路径";
+  async setSessionArchived(id: string, archived: boolean): Promise<void> {
+    try {
+      const meta = await this.api.updateSession(id, { archived });
+      if (this.disposed) return;
+      const sessions = this.state.sessions.map((item) =>
+        item.session.id === id ? { ...item, session: meta } : item,
+      );
+      this.set({ sessions });
+      if (archived && this.state.active.mode === "session" && this.state.active.sessionId === id) {
+        this.startNewDraft(this.defaultCwd(), { focus: false });
+      }
+    } catch (error) {
+      this.showToast(errorText(error), "error");
+    }
+  }
+
+  async archiveSession(id: string): Promise<void> {
+    await this.setSessionArchived(id, true);
+  }
+
+  async unarchiveSession(id: string): Promise<void> {
+    await this.setSessionArchived(id, false);
+  }
+
+  openAddWorkspace(): void {
+    this.set({ addWorkspaceOpen: true });
+  }
+
+  closeAddWorkspace(): void {
+    this.set({ addWorkspaceOpen: false });
+  }
+
+  async browseDirectories(path?: string): Promise<DirectoryListing> {
+    return this.api.listDirectories(path);
+  }
+
+  async createWorkspace(input: { path: string; name?: string }): Promise<void> {
+    const workspace = await this.api.createWorkspace(input);
+    if (this.disposed) return;
+    const exists = this.state.workspaces.some((item) => item.id === workspace.id);
+    this.set({
+      workspaces: exists
+        ? this.state.workspaces.map((item) => (item.id === workspace.id ? workspace : item))
+        : [workspace, ...this.state.workspaces],
+      addWorkspaceOpen: false,
+    });
+  }
+
+  async renameWorkspace(id: string): Promise<void> {
+    const workspace = this.state.workspaces.find((item) => item.id === id);
+    if (!workspace) return;
+    const fallback = workspaceDisplayLabel("", workspace.path);
+    const name = await this.askPrompt({
+      title: "重命名工作区",
+      label: "名称",
+      value: workspace.name,
+      placeholder: fallback,
+      hint: "留空则使用目录名。",
+      confirmLabel: "保存",
+      validate(value) {
+        if (Array.from(value).length > 100) return "名称不能超过 100 个字符";
         return null;
       },
     });
-    if (!value || this.disposed) return;
-    const normalized = normalizePath(value);
-    const key = pathKey(normalized);
-    const defaultKey = this.state.info?.defaultWorkspace
-      ? pathKey(this.state.info.defaultWorkspace)
-      : null;
-    const exists =
-      key === defaultKey ||
-      this.state.extraWorkspaces.some((item) => pathKey(item) === key) ||
-      this.state.sessions.some((item) => pathKey(item.session.workingDirectory) === key);
-    if (exists) {
-      this.showToast("该工作区已存在", "info");
-      return;
+    if (name === null || name === workspace.name || this.disposed) return;
+    try {
+      const updated = await this.api.updateWorkspace(id, { name });
+      if (this.disposed) return;
+      this.set({
+        workspaces: this.state.workspaces.map((item) =>
+          item.id === id ? updated : item,
+        ),
+      });
+    } catch (error) {
+      this.showToast(errorText(error), "error");
     }
-    const extraWorkspaces = [...this.state.extraWorkspaces, normalized];
-    saveExtraWorkspaces(this.storage, extraWorkspaces);
-    this.set({ extraWorkspaces });
+  }
+
+  async deleteWorkspace(id: string): Promise<void> {
+    const workspace = this.state.workspaces.find((item) => item.id === id);
+    if (!workspace || id === "default") return;
+    const count = this.state.sessions.filter(
+      (item) => item.session.workspaceId === id,
+    ).length;
+    const label = workspaceDisplayLabel(workspace.name, workspace.path);
+    const confirmed = await this.askConfirm({
+      title: "删除工作区",
+      message:
+        count > 0
+          ? `删除工作区「${label}」？\n\n将立即终止并清理其中 ${count} 个会话的执行数据。共享记忆和工作目录文件不会删除。`
+          : `删除工作区「${label}」？`,
+      confirmLabel: "删除",
+      cancelLabel: "取消",
+      danger: true,
+    });
+    if (!confirmed || this.disposed) return;
+    try {
+      await this.api.deleteWorkspace(id);
+      if (this.disposed) return;
+      const hadActive =
+        (this.state.active.mode === "session" &&
+          this.state.activeMeta?.workspaceId === id) ||
+        (this.state.active.mode === "draft" &&
+          this.state.active.workspaceId === id);
+      const sessions = this.state.sessions.filter(
+        (item) => item.session.workspaceId !== id,
+      );
+      const seenTurns = pruneSeenTurns(this.state.seenTurns, sessions);
+      saveSeenTurns(this.storage, seenTurns);
+      this.syncResumedMarkers(sessions);
+      const workspaces = this.state.workspaces.filter((item) => item.id !== id);
+      this.set({ sessions, seenTurns, workspaces });
+      if (hadActive) this.startNewDraft(this.defaultCwd(), { focus: false });
+      this.showToast("工作区已删除", "success");
+    } catch (error) {
+      this.showToast(errorText(error), "error");
+      void this.refreshSessions();
+    }
+  }
+
+  async reorderWorkspaces(ids: string[]): Promise<void> {
+    const byId = new Map(this.state.workspaces.map((item) => [item.id, item]));
+    const next = ids.map((id) => byId.get(id)).filter((item): item is WorkspaceMeta => Boolean(item));
+    if (next.length !== this.state.workspaces.length) return;
+    this.set({ workspaces: next });
+    try {
+      const updated = await this.api.reorderWorkspaces(ids);
+      if (this.disposed) return;
+      if (updated.length > 0) this.set({ workspaces: updated });
+    } catch (error) {
+      this.showToast(errorText(error), "error");
+      void this.refreshSessions();
+    }
+  }
+
+  openSettings(): void {
+    this.set({ settingsOpen: true });
+  }
+
+  closeSettings(): void {
+    this.set({ settingsOpen: false });
   }
 
   private startPolling(): void {
@@ -1095,15 +1327,18 @@ export class AgentController {
   async init(): Promise<void> {
     if (this.initializing) return;
     this.initializing = true;
-    this.set({ extraWorkspaces: loadExtraWorkspaces(this.storage) });
     const storedSeen = loadSeenTurns(this.storage);
     const storedResumed = loadResumedTurns(this.storage);
     try {
-      const [info, sessions] = await Promise.all([this.api.getInfo(), this.api.listSessions()]);
+      const [info, sessions, workspaces] = await Promise.all([
+        this.api.getInfo(),
+        this.api.listSessions(),
+        this.api.listWorkspaces(),
+      ]);
       if (this.disposed) return;
       const running = info?.host?.status === "running";
       const seenTurns =
-        storedSeen === null ? baselineSeenTurns(sessions) : pruneSeenTurns(storedSeen, sessions);
+        storedSeen === null ? {} : pruneSeenTurns(storedSeen, sessions);
       saveSeenTurns(this.storage, seenTurns);
       this.resumedTurns = pruneResumedTurns(storedResumed, sessions);
       saveResumedTurns(this.storage, this.resumedTurns);
@@ -1111,14 +1346,19 @@ export class AgentController {
         info,
         hostAvailable: running,
         hostMessage: running ? "" : info?.host?.message ?? "无法连接 hibo Host",
+        connectionStatus: running ? "connected" : "disconnected",
         sessions,
+        workspaces,
         seenTurns,
       });
       const savedId = loadActiveSession(this.storage);
-      if (savedId && sessions.some((item) => item.session.id === savedId)) {
+      if (
+        savedId &&
+        sessions.some((item) => item.session.id === savedId && !item.session.archived)
+      ) {
         await this.selectSession(savedId);
       } else {
-        this.startNewDraft(info.defaultWorkspace ?? "", { focus: false });
+        this.startNewDraft(this.defaultCwd(), { focus: false });
       }
       if (this.disposed) return;
       this.set({ ready: true });
@@ -1134,6 +1374,7 @@ export class AgentController {
     this.contextEpoch += 1;
     this.stopStream();
     this.stopPolling();
+    this.clearConnectionTimer();
     for (const timer of this.toastTimers.values()) clearTimeout(timer);
     this.toastTimers.clear();
     if (this.dialogResolver) {

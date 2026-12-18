@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { hipsPaths, type HipsPaths } from "../shared/paths.js";
+import { writeBuiltinSkill } from "./builtin-skill.js";
 
 export const MODEL_PROVIDERS = ["openai-compatible", "anthropic"] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
@@ -94,6 +95,7 @@ export function ensureLayout(home: string): HipsPaths {
   ]) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  writeBuiltinSkill(paths);
   return paths;
 }
 

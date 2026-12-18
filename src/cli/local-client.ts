@@ -6,6 +6,7 @@ import { readSseEvents } from "../shared/sse.js";
 import type {
   CancelResponse,
   CreateSessionRequest,
+  CreateWorkspaceRequest,
   ErrorEnvelope,
   EventBatch,
   MessageReceipt,
@@ -18,6 +19,10 @@ import type {
   StopResponse,
   SubmitMessageRequest,
   TurnEvent,
+  UpdateSessionRequest,
+  UpdateWorkspaceRequest,
+  WorkspaceEnvelope,
+  WorkspaceListEnvelope,
 } from "../shared/protocol.js";
 import { isProfileInitialized } from "../service/profile.js";
 
@@ -268,6 +273,34 @@ export class LocalServiceClient {
 
   getSession(id: string): Promise<SessionDetail> {
     return this.request<SessionDetail>("GET", `/v1/sessions/${encodeURIComponent(id)}`);
+  }
+
+  updateSession(id: string, input: UpdateSessionRequest): Promise<SessionEnvelope> {
+    return this.request<SessionEnvelope>("PATCH", `/v1/sessions/${encodeURIComponent(id)}`, {
+      body: input,
+    });
+  }
+
+  listWorkspaces(): Promise<WorkspaceListEnvelope> {
+    return this.request<WorkspaceListEnvelope>("GET", "/v1/workspaces");
+  }
+
+  createWorkspace(input: CreateWorkspaceRequest): Promise<WorkspaceEnvelope> {
+    return this.request<WorkspaceEnvelope>("POST", "/v1/workspaces", { body: input });
+  }
+
+  updateWorkspace(id: string, input: UpdateWorkspaceRequest): Promise<WorkspaceEnvelope> {
+    return this.request<WorkspaceEnvelope>("PATCH", `/v1/workspaces/${encodeURIComponent(id)}`, {
+      body: input,
+    });
+  }
+
+  deleteWorkspace(id: string): Promise<void> {
+    return this.request<void>("DELETE", `/v1/workspaces/${encodeURIComponent(id)}`);
+  }
+
+  reorderWorkspaces(ids: string[]): Promise<WorkspaceListEnvelope> {
+    return this.request<WorkspaceListEnvelope>("PUT", "/v1/workspaces/order", { body: { ids } });
   }
 
   getEvents(id: string, after = 0): Promise<EventBatch> {

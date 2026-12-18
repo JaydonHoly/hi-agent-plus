@@ -10,6 +10,7 @@ import {
   forceCleanupRuntime,
   readJson,
   runCli,
+  startServiceChild,
   waitFor,
   waitForService,
 } from "../fixtures/service-process.mjs";
@@ -204,4 +205,110 @@ test("complete local agent flow: tools, shared memory, concurrency, cancel, rest
 
   const stopAgain = await runCli(home, ["stop"]);
   assert.equal(stopAgain.code, 0, stopAgain.stderr);
+});
+
+test("workspace and session tools work end to end with foreground --home and archived sessions", async (t) => {
+  const mock = await startMockModelServer();
+  const profile = createTempProfile({ baseUrl: mock.baseUrl });
+  const home = profile.home;
+  t.after(async () => {
+    await forceCleanupRuntime(home);
+    await mock.close();
+    try {
+      profile.cleanup();
+    } catch {
+      // Best effort cleanup.
+    }
+  });
+
+  // Foreground service started with --home only (no HIPS_HOME in this process env).
+  const service = await startServiceChild(home);
+  t.after(async () => {
+    try {
+      await service.stop();
+    } catch {
+      // Already stopped.
+    }
+  });
+  const baseUrl = service.ready.baseUrl;
+  const token = service.ready.discovery.token;
+  const api = (method, route, body) =>
+    apiRequest(baseUrl, token, method, route, body);
+
+  const skillFile = path.join(profile.paths.skillsDir, "hips-workspace-tools", "SKILL.md");
+  assert.equal(fs.existsSync(skillFile), true);
+  assert.match(fs.readFileSync(skillFile, "utf8"), /hips workspace create/);
+
+  const projectDir = path.join(profile.dir, "e2e-project");
+  const movedDir = path.join(profile.dir, "e2e-moved");
+  fs.mkdirSync(projectDir);
+  fs.mkdirSync(movedDir);
+
+  const created = await runCli(home, [
+    "workspace",
+    "create",
+    "--path",
+    projectDir,
+    "--name",
+    "端到端工作区",
+  ]);
+  assert.equal(created.code, 0, created.stderr);
+  const workspaceId = /已创建工作区 (w_[0-9a-f]{32})/.exec(created.stdout)?.[1];
+  assert.ok(workspaceId, created.stdout);
+
+  const session = await runCli(home, [
+    "session",
+    "create",
+    "--workspace",
+    workspaceId,
+    "--title",
+    "端到端会话",
+  ]);
+  assert.equal(session.code, 0, session.stderr);
+  const sessionId = /已创建会话 (s_[0-9a-f]{32})/.exec(session.stdout)?.[1];
+  assert.ok(sessionId, session.stdout);
+
+  const submitted = await runCli(home, ["run", "--session", sessionId, "端到端消息"]);
+  assert.equal(submitted.code, 0, submitted.stderr);
+  assert.equal(submitted.stdout, "回显：端到端消息\n");
+
+  const archived = await runCli(home, ["session", "archive", sessionId]);
+  assert.equal(archived.code, 0, archived.stderr);
+  const archivedList = await api("GET", "/v1/sessions");
+  const archivedSummary = archivedList.body.sessions.find(
+    (item) => item.session.id === sessionId,
+  );
+  assert.equal(archivedSummary.session.archived, true);
+  assert.equal(archivedSummary.session.workspaceId, workspaceId);
+
+  const moved = await runCli(home, [
+    "workspace",
+    "set-path",
+    workspaceId,
+    "--path",
+    movedDir,
+  ]);
+  assert.equal(moved.code, 0, moved.stderr);
+  const movedDetail = await api("GET", `/v1/sessions/${sessionId}`);
+  assert.equal(movedDetail.body.session.workingDirectory, movedDir);
+
+  const second = await runCli(home, [
+    "session",
+    "create",
+    "--workspace",
+    workspaceId,
+    "--title",
+    "待级联删除",
+  ]);
+  assert.equal(second.code, 0, second.stderr);
+  const secondId = /已创建会话 (s_[0-9a-f]{32})/.exec(second.stdout)?.[1];
+  assert.ok(secondId, second.stdout);
+
+  const removed = await runCli(home, ["workspace", "delete", workspaceId]);
+  assert.equal(removed.code, 0, removed.stderr);
+  assert.equal((await api("GET", `/v1/sessions/${sessionId}`)).status, 404);
+  assert.equal((await api("GET", `/v1/sessions/${secondId}`)).status, 404);
+  const workspaces = await api("GET", "/v1/workspaces");
+  assert.equal(workspaces.body.workspaces.some((item) => item.id === workspaceId), false);
+  assert.equal(workspaces.body.workspaces.some((item) => item.id === "default"), true);
 });

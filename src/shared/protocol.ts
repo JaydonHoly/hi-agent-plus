@@ -5,6 +5,8 @@ export type { AttachmentRecord, MessageReceipt, SessionSnapshot, TurnEvent };
 export const SERVICE_VERSION = "0.1.0";
 export const SERVICE_PROTOCOL = 1;
 export const MAX_SESSION_TITLE_LENGTH = 200;
+export const MAX_WORKSPACE_NAME_LENGTH = 100;
+export const DEFAULT_WORKSPACE_ID = "default";
 
 export const DELIVERIES = ["steer", "interrupt", "next_turn"] as const;
 export type Delivery = (typeof DELIVERIES)[number];
@@ -19,11 +21,55 @@ export interface LastTurnSummary {
   endedAt: string;
 }
 
+export interface WorkspaceMeta {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  path: string;
+  createdAt: string;
+}
+
+export interface WorkspaceEnvelope {
+  workspace: WorkspaceMeta;
+}
+
+export interface WorkspaceListEnvelope {
+  workspaces: WorkspaceMeta[];
+}
+
+export interface CreateWorkspaceRequest {
+  name?: string;
+  path: string;
+}
+
+export interface UpdateWorkspaceRequest {
+  name?: string;
+  path?: string;
+}
+
+export interface WorkspaceOrderRequest {
+  ids: string[];
+}
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+}
+
+export interface DirectoryListing {
+  path: string;
+  parent: string | null;
+  roots: string[];
+  entries: DirectoryEntry[];
+}
+
 export interface SessionMeta {
   schemaVersion: 1;
   id: string;
   title: string;
   workingDirectory: string;
+  workspaceId: string;
+  archived: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -82,10 +128,12 @@ export interface ServiceDiscovery {
 export interface CreateSessionRequest {
   title?: string;
   cwd?: string;
+  workspaceId?: string;
 }
 
 export interface UpdateSessionRequest {
-  title: string;
+  title?: string;
+  archived?: boolean;
 }
 
 export interface SubmitMessageRequest {

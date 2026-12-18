@@ -175,6 +175,51 @@ test("run auto-starts the service, chat is interactive, sessions list and stop c
   assert.match(restart.stdout, /mock-model|default/);
   assert.equal(typeof readJson(path.join(home, "run", "api.json"))?.pid, "number");
 
+  const toolDir = path.join(path.dirname(home), "cli-workspace-tools");
+  fs.mkdirSync(toolDir);
+  const wsCreate = await runCli(home, [
+    "workspace",
+    "create",
+    "--path",
+    toolDir,
+    "--name",
+    "工具区",
+  ]);
+  assert.equal(wsCreate.code, 0, wsCreate.stderr);
+  const workspaceId = /已创建工作区 (w_[0-9a-f]{32})/.exec(wsCreate.stdout)?.[1];
+  assert.ok(workspaceId, wsCreate.stdout);
+  const wsList = await runCli(home, ["workspace", "list"]);
+  assert.equal(wsList.code, 0, wsList.stderr);
+  assert.match(wsList.stdout, new RegExp(workspaceId));
+  assert.match(wsList.stdout, /工具区/);
+  const sessionCreate = await runCli(home, [
+    "session",
+    "create",
+    "--workspace",
+    workspaceId,
+    "--title",
+    "工具会话",
+  ]);
+  assert.equal(sessionCreate.code, 0, sessionCreate.stderr);
+  const toolSessionId = /已创建会话 (s_[0-9a-f]{32})/.exec(sessionCreate.stdout)?.[1];
+  assert.ok(toolSessionId, sessionCreate.stdout);
+  const sessionRename = await runCli(home, ["session", "rename", toolSessionId, "改名工具会话"]);
+  assert.equal(sessionRename.code, 0, sessionRename.stderr);
+  const sessionArchive = await runCli(home, ["session", "archive", toolSessionId]);
+  assert.equal(sessionArchive.code, 0, sessionArchive.stderr);
+  const wsSessions = await runCli(home, ["workspace", "sessions", workspaceId]);
+  assert.equal(wsSessions.code, 0, wsSessions.stderr);
+  assert.match(wsSessions.stdout, /改名工具会话/);
+  assert.match(wsSessions.stdout, /是/);
+  const sessionUnarchive = await runCli(home, ["session", "unarchive", toolSessionId]);
+  assert.equal(sessionUnarchive.code, 0, sessionUnarchive.stderr);
+  const sessionDelete = await runCli(home, ["session", "delete", toolSessionId]);
+  assert.equal(sessionDelete.code, 0, sessionDelete.stderr);
+  const wsRename = await runCli(home, ["workspace", "rename", workspaceId, "--name", "工具区2"]);
+  assert.equal(wsRename.code, 0, wsRename.stderr);
+  const wsDelete = await runCli(home, ["workspace", "delete", workspaceId]);
+  assert.equal(wsDelete.code, 0, wsDelete.stderr);
+
   const servicePid = readJson(path.join(home, "run", "service.json")).pid;
   const stop = await runCli(home, ["stop"]);
   assert.equal(stop.code, 0, stop.stderr);

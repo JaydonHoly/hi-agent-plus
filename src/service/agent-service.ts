@@ -4,6 +4,7 @@ import { readSseEvents } from "../shared/sse.js";
 import type { Logger } from "../shared/log.js";
 import type { HipsPaths } from "../shared/paths.js";
 import {
+  DEFAULT_WORKSPACE_ID,
   SERVICE_PROTOCOL,
   SERVICE_VERSION,
   type CancelResponse,
@@ -19,16 +20,22 @@ import {
   type SessionStatus,
   type SessionSummary,
   type TurnOutcome,
+  type WorkspaceMeta,
 } from "../shared/protocol.js";
 import type { HostManager } from "./host-manager.js";
 import type { CreateSessionInput, SessionMetaStore } from "./session-meta.js";
+import type {
+  CreateWorkspaceInput,
+  UpdateWorkspaceInput,
+  WorkspaceStore,
+} from "./workspace-store.js";
 
 export interface AgentServiceOptions {
   paths: HipsPaths;
   store: SessionMetaStore;
+  workspaceStore: WorkspaceStore;
   hostManager: HostManager;
   logger: Logger;
-  idleTimeoutMs?: number;
 }
 
 export interface SubmitMessageInput {
@@ -36,10 +43,6 @@ export interface SubmitMessageInput {
   text: string;
   attachmentIds: string[];
   delivery: Delivery;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isBusySnapshot(snapshot: SessionSnapshot): boolean {
@@ -85,14 +88,14 @@ export function applyWorkingDirectoryContext(text: string, workingDirectory: str
 }
 
 export class AgentService {
-  private readonly idleTimeoutMs: number;
-
-  constructor(private readonly options: AgentServiceOptions) {
-    this.idleTimeoutMs = options.idleTimeoutMs ?? 10_000;
-  }
+  constructor(private readonly options: AgentServiceOptions) {}
 
   private get store(): SessionMetaStore {
     return this.options.store;
+  }
+
+  private get workspaceStore(): WorkspaceStore {
+    return this.options.workspaceStore;
   }
 
   private get hostManager(): HostManager {
@@ -117,9 +120,42 @@ export class AgentService {
       version: SERVICE_VERSION,
       protocol: SERVICE_PROTOCOL,
       home: this.options.paths.home,
-      defaultWorkspace: this.options.paths.workspaceDir,
+      defaultWorkspace: this.workspaceStore.defaultWorkspace().path,
       host: await this.hostInfo(),
     };
+  }
+
+  listWorkspaces(): WorkspaceMeta[] {
+    return this.workspaceStore.list();
+  }
+
+  createWorkspace(input: CreateWorkspaceInput): WorkspaceMeta {
+    return this.workspaceStore.create(input);
+  }
+
+  updateWorkspace(id: string, input: UpdateWorkspaceInput): WorkspaceMeta {
+    const previous = this.workspaceStore.require(id);
+    const next = this.workspaceStore.update(id, input);
+    if (next.path !== previous.path) {
+      this.store.updateWorkingDirectoryByWorkspace(id, next.path);
+    }
+    return next;
+  }
+
+  async deleteWorkspace(id: string): Promise<void> {
+    this.workspaceStore.require(id);
+    if (id === DEFAULT_WORKSPACE_ID) {
+      throw AppError.invalidRequest("默认工作区不能删除");
+    }
+    const sessions = this.store.list().filter((session) => session.workspaceId === id);
+    for (const session of sessions) {
+      await this.deleteSession(session.id);
+    }
+    this.workspaceStore.delete(id);
+  }
+
+  reorderWorkspaces(ids: string[]): WorkspaceMeta[] {
+    return this.workspaceStore.reorder(ids);
   }
 
   async hostInfo(): Promise<HostInfo> {
@@ -177,6 +213,12 @@ export class AgentService {
     return meta;
   }
 
+  setSessionArchived(id: string, archived: boolean): SessionMeta {
+    const meta = this.store.setArchived(id, archived);
+    if (!meta) throw AppError.notFound(`会话不存在: ${id}`);
+    return meta;
+  }
+
   async submitMessage(id: string, input: SubmitMessageInput): Promise<MessageReceipt> {
     const meta = this.store.require(id);
     const text = applyWorkingDirectoryContext(input.text, meta.workingDirectory);
@@ -217,26 +259,12 @@ export class AgentService {
   async deleteSession(id: string): Promise<void> {
     const meta = this.store.get(id);
     if (!meta) return;
-    const session = this.hostManager.currentClient().session(id);
-    const deadline = Date.now() + this.idleTimeoutMs;
     try {
-      let snapshot = await session.snapshot();
-      while (isBusySnapshot(snapshot)) {
-        if (Date.now() > deadline) {
-          throw AppError.busy("会话仍有进行中的 Turn，无法删除");
-        }
-        try {
-          await session.cancel();
-        } catch (error) {
-          const mapped = mapHiboError(error);
-          if (mapped.code !== "not_found" && mapped.code !== "busy") throw mapped;
-        }
-        await delay(100);
-        snapshot = await session.snapshot();
-      }
+      const session = this.hostManager.currentClient().session(id);
       await session.deleteData();
     } catch (error) {
-      throw mapHiboError(error);
+      const mapped = mapHiboError(error);
+      if (mapped.code !== "not_found") throw mapped;
     }
     this.store.delete(id);
   }

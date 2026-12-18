@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import type { Workspace } from "../../core/workspaces.ts";
-import type { ServiceInfo } from "../../types.ts";
+import type { ConnectionStatus } from "../../types.ts";
 import { Icon } from "../Icons.tsx";
 import { SidebarFooter } from "./SidebarFooter.tsx";
 import { WorkspaceRow } from "./WorkspaceRow.tsx";
@@ -10,30 +10,41 @@ export function Sidebar({
   activeSessionId,
   activePathKey,
   seenTurns,
-  info,
-  hostAvailable,
+  connectionStatus,
   onNewSession,
   onSelectSession,
   onRenameSession,
   onDeleteSession,
+  onArchiveSession,
+  onUnarchiveSession,
   onAddWorkspace,
-  onWorkspaceSeen,
+  onRenameWorkspace,
+  onDeleteWorkspace,
+  onReorderWorkspaces,
+  onOpenSettings,
 }: {
   workspaces: Workspace[];
   activeSessionId: string | null;
   activePathKey: string | null;
   seenTurns: Record<string, string>;
-  info: ServiceInfo | null;
-  hostAvailable: boolean;
+  connectionStatus: ConnectionStatus;
   onNewSession: (path: string) => void;
   onSelectSession: (id: string) => void;
   onRenameSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
+  onArchiveSession: (id: string) => void;
+  onUnarchiveSession: (id: string) => void;
   onAddWorkspace: () => void;
-  onWorkspaceSeen: (path: string) => void;
+  onRenameWorkspace: (id: string) => void;
+  onDeleteWorkspace: (id: string) => void;
+  onReorderWorkspaces: (ids: string[]) => void;
+  onOpenSettings: () => void;
 }) {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [menuSessionId, setMenuSessionId] = useState<string | null>(null);
+  const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [dropKey, setDropKey] = useState<string | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rootRef = useRef<HTMLElement | null>(null);
 
@@ -47,17 +58,19 @@ export function Sidebar({
     function onPointerDown(event: PointerEvent) {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (openKey === null && menuSessionId === null) return;
+      if (openKey === null && menuSessionId === null && menuWorkspaceKey === null) return;
       if (target.closest(".ws-row") || target.closest(".side-new")) return;
       setOpenKey(null);
       setMenuSessionId(null);
+      setMenuWorkspaceKey(null);
     }
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
-      if (openKey === null && menuSessionId === null) return;
+      if (openKey === null && menuSessionId === null && menuWorkspaceKey === null) return;
       const key = openKey;
       setOpenKey(null);
       setMenuSessionId(null);
+      setMenuWorkspaceKey(null);
       if (key) {
         const row = rootRef.current?.querySelector<HTMLElement>(
           `[data-ws-key="${CSS.escape(key)}"] .ws-item`,
@@ -71,11 +84,14 @@ export function Sidebar({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [openKey, menuSessionId]);
+  }, [openKey, menuSessionId, menuWorkspaceKey]);
 
   useEffect(() => {
     if (openKey && !workspaces.some((workspace) => workspace.key === openKey)) {
       setOpenKey(null);
+    }
+    if (menuWorkspaceKey && !workspaces.some((workspace) => workspace.key === menuWorkspaceKey)) {
+      setMenuWorkspaceKey(null);
     }
     if (menuSessionId) {
       const exists = workspaces.some((workspace) =>
@@ -83,7 +99,7 @@ export function Sidebar({
       );
       if (!exists) setMenuSessionId(null);
     }
-  }, [workspaces, openKey, menuSessionId]);
+  }, [workspaces, openKey, menuSessionId, menuWorkspaceKey]);
 
   function cancelClose() {
     if (closeTimer.current !== null) {
@@ -105,11 +121,44 @@ export function Sidebar({
     cancelClose();
     setOpenKey(null);
     setMenuSessionId(null);
+    setMenuWorkspaceKey(null);
   }
 
   function handleOpen(key: string) {
+    if (draggingKey) return;
     cancelClose();
     setOpenKey(key);
+  }
+
+  function handleDragStart(event: DragEvent<HTMLElement>, key: string) {
+    setDraggingKey(key);
+    closeAll();
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", key);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLElement>, key: string) {
+    if (!draggingKey || draggingKey === key) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    setDropKey(key);
+  }
+
+  function handleDrop(event: DragEvent<HTMLElement>, targetKey: string) {
+    event.preventDefault();
+    const sourceKey = draggingKey;
+    setDraggingKey(null);
+    setDropKey(null);
+    if (!sourceKey || sourceKey === targetKey) return;
+    const from = workspaces.findIndex((workspace) => workspace.key === sourceKey);
+    const to = workspaces.findIndex((workspace) => workspace.key === targetKey);
+    if (from < 0 || to < 0) return;
+    const next = [...workspaces];
+    const [moved] = next.splice(from, 1);
+    if (!moved) return;
+    const targetIndex = from < to ? to - 1 : to;
+    next.splice(targetIndex, 0, moved);
+    onReorderWorkspaces(next.map((workspace) => workspace.id));
   }
 
   return (
@@ -133,17 +182,19 @@ export function Sidebar({
       <nav className="ws-list" aria-label="工作区">
         {workspaces.map((workspace) => (
           <WorkspaceRow
-            key={workspace.key}
+            key={workspace.id}
             workspace={workspace}
             seenTurns={seenTurns}
             activeSessionId={activeSessionId}
             activePathKey={activePathKey}
             isOpen={openKey === workspace.key}
             menuSessionId={menuSessionId}
+            workspaceMenuOpen={menuWorkspaceKey === workspace.key}
+            dragging={draggingKey === workspace.key}
+            dragOver={dropKey === workspace.key}
             onOpen={() => handleOpen(workspace.key)}
             onScheduleClose={scheduleClose}
             onCancelClose={cancelClose}
-            onWorkspaceSeen={() => onWorkspaceSeen(workspace.path)}
             onNewSession={() => {
               closeAll();
               onNewSession(workspace.path);
@@ -152,7 +203,10 @@ export function Sidebar({
               closeAll();
               onSelectSession(id);
             }}
-            onToggleMenu={(id) => setMenuSessionId(id)}
+            onToggleMenu={(id) => {
+              setMenuWorkspaceKey(null);
+              setMenuSessionId(id);
+            }}
             onRenameSession={(id) => {
               closeAll();
               onRenameSession(id);
@@ -161,10 +215,37 @@ export function Sidebar({
               closeAll();
               onDeleteSession(id);
             }}
+            onArchiveSession={(id) => onArchiveSession(id)}
+            onUnarchiveSession={(id) => onUnarchiveSession(id)}
+            onToggleWorkspaceMenu={(open) => {
+              setMenuSessionId(null);
+              setMenuWorkspaceKey(open ? workspace.key : null);
+            }}
+            onRenameWorkspace={() => {
+              closeAll();
+              onRenameWorkspace(workspace.id);
+            }}
+            onDeleteWorkspace={() => {
+              closeAll();
+              onDeleteWorkspace(workspace.id);
+            }}
+            onDragStart={(event) => handleDragStart(event, workspace.key)}
+            onDragOver={(event) => handleDragOver(event, workspace.key)}
+            onDrop={(event) => handleDrop(event, workspace.key)}
+            onDragEnd={() => {
+              setDraggingKey(null);
+              setDropKey(null);
+            }}
           />
         ))}
       </nav>
-      <SidebarFooter info={info} hostAvailable={hostAvailable} />
+      <SidebarFooter
+        connectionStatus={connectionStatus}
+        onOpenSettings={() => {
+          closeAll();
+          onOpenSettings();
+        }}
+      />
     </aside>
   );
 }

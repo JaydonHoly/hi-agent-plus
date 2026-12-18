@@ -15,24 +15,48 @@ export function SessionRow({
   active,
   indicator,
   menuOpen,
+  archived = false,
   onSelect,
   onToggleMenu,
   onRename,
   onDelete,
+  onArchive,
+  onUnarchive,
 }: {
   summary: SessionSummary;
   active: boolean;
   indicator: SessionIndicator;
   menuOpen: boolean;
+  archived?: boolean;
   onSelect: () => void;
   onToggleMenu: () => void;
   onRename: () => void;
   onDelete: () => void;
+  onArchive: () => void;
+  onUnarchive?: () => void;
 }) {
   const label = INDICATOR_LABELS[indicator];
+  if (archived) {
+    return (
+      <div className="flyout-session archived" data-session-id={summary.session.id}>
+        <span className="session-title" title={summary.session.title}>
+          {summary.session.title}
+        </span>
+        <button
+          className="session-unarchive"
+          type="button"
+          title="取消归档"
+          aria-label={`取消归档：${summary.session.title}`}
+          onClick={onUnarchive}
+        >
+          <Icon name="unarchive" />
+        </button>
+      </div>
+    );
+  }
   return (
     <div
-      className={`flyout-session${active ? " active" : ""}`}
+      className={`flyout-session${active ? " active" : ""}${menuOpen ? " menu-open" : ""}`}
       data-session-id={summary.session.id}
     >
       <button
@@ -46,6 +70,18 @@ export function SessionRow({
           title={label}
         />
         <span className="session-title">{summary.session.title}</span>
+      </button>
+      <button
+        className="session-archive"
+        type="button"
+        title="归档会话"
+        aria-label={`归档会话：${summary.session.title}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onArchive();
+        }}
+      >
+        <Icon name="archive" />
       </button>
       <button
         className="session-more"

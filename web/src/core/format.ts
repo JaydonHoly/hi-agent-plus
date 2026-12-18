@@ -4,10 +4,6 @@ export function stripWorkingDirectoryPrefix(text: string): string {
   return text.replace(CONTEXT_PREFIX, "");
 }
 
-export function isAbsolutePath(value: string): boolean {
-  return /^([A-Za-z]:[\\/]|\\\\|\/)/.test(value.trim());
-}
-
 export function normalizePath(value: string): string {
   const trimmed = value.trim();
   if (/^[A-Za-z]:[\\/]?$/.test(trimmed)) return `${trimmed.slice(0, 2).toUpperCase()}\\`;
@@ -27,9 +23,10 @@ export function basename(value: string): string {
   return parts.at(-1) ?? normalized;
 }
 
-export function workspaceLabel(path: string, defaultWorkspace: string): string {
-  if (pathKey(path) === pathKey(defaultWorkspace)) return "默认目录";
-  return basename(path);
+export function workspaceDisplayLabel(name: string, path: string): string {
+  const trimmed = name.trim();
+  if (trimmed) return trimmed;
+  return basename(path) || path;
 }
 
 export function formatBytes(size: number): string {

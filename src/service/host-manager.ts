@@ -286,7 +286,11 @@ export class HostManager {
     const child = spawn(
       binary,
       ["--home", this.paths.home, "--workspace", this.paths.workspaceDir],
-      { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
+      {
+        stdio: ["ignore", "ignore", "pipe"],
+        windowsHide: true,
+        env: { ...process.env, HIPS_HOME: this.paths.home },
+      },
     );
     this.child = child;
 

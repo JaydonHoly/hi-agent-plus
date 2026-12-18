@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { AppError, mapHiboError } from "../shared/errors.js";
 import type { Logger } from "../shared/log.js";
-import { isValidSessionId } from "../shared/paths.js";
+import { isValidSessionId, isValidWorkspaceId } from "../shared/paths.js";
 import {
   DELIVERIES,
   MAX_SESSION_TITLE_LENGTH,
@@ -13,6 +13,7 @@ import {
   type TurnEvent,
 } from "../shared/protocol.js";
 import type { AgentService } from "./agent-service.js";
+import { listDirectories } from "./fs-browse.js";
 import type { HostManager } from "./host-manager.js";
 import { createWebStatic, type WebStaticApp } from "./web-static.js";
 
@@ -180,6 +181,18 @@ function parseTurnId(url: URL): string | undefined {
 function parseSessionId(id: string): string {
   if (!isValidSessionId(id)) throw AppError.invalidRequest("会话 ID 不合法");
   return id;
+}
+
+function parseWorkspaceId(id: string): string {
+  if (!isValidWorkspaceId(id)) throw AppError.invalidRequest("工作区 ID 不合法");
+  return id;
+}
+
+function optionalBoolean(body: Record<string, unknown>, key: string): boolean | undefined {
+  const value = body[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") throw AppError.invalidRequest(`${key} 必须是布尔值`);
+  return value;
 }
 
 interface ParsedMessageRequest {
@@ -373,12 +386,79 @@ async function handleRequest(
   if (segments[0] !== "v1") throw AppError.notFound("路由不存在");
   const isEventsResource =
     segments.length === 4 && segments[1] === "sessions" && segments[3] === "events";
-  if (!isEventsResource) rejectUnknownQuery(url, []);
+  const isDirectoryResource =
+    segments.length === 3 && segments[1] === "fs" && segments[2] === "directories";
+  if (!isEventsResource && !isDirectoryResource) rejectUnknownQuery(url, []);
 
   if (segments.length === 2 && segments[1] === "info") {
     if (method !== "GET") throw AppError.methodNotAllowed("只支持 GET");
     sendJson(res, 200, await options.agentService.info());
     return;
+  }
+
+  if (isDirectoryResource) {
+    if (method !== "GET") throw AppError.methodNotAllowed("只支持 GET");
+    rejectUnknownQuery(url, ["path"]);
+    const raw = url.searchParams.get("path");
+    const inputPath = raw === null || raw.length === 0 ? undefined : raw;
+    sendJson(res, 200, listDirectories(inputPath));
+    return;
+  }
+
+  if (segments.length === 2 && segments[1] === "workspaces") {
+    if (method === "GET") {
+      sendJson(res, 200, { workspaces: options.agentService.listWorkspaces() });
+      return;
+    }
+    if (method === "POST") {
+      const body = await parseJsonObject(req);
+      rejectUnknownKeys(body, ["name", "path"]);
+      const workspacePath = body.path;
+      if (typeof workspacePath !== "string") {
+        throw AppError.invalidRequest("path 必须是字符串");
+      }
+      const name = optionalString(body, "name");
+      const workspace = options.agentService.createWorkspace({ name, path: workspacePath });
+      sendJson(res, 201, { workspace });
+      return;
+    }
+    throw AppError.methodNotAllowed("只支持 GET 或 POST");
+  }
+
+  if (segments.length === 3 && segments[1] === "workspaces" && segments[2] === "order") {
+    if (method !== "PUT") throw AppError.methodNotAllowed("只支持 PUT");
+    const body = await parseJsonObject(req);
+    rejectUnknownKeys(body, ["ids"]);
+    const ids = body.ids;
+    if (!Array.isArray(ids) || ids.some((item) => typeof item !== "string")) {
+      throw AppError.invalidRequest("ids 必须是字符串数组");
+    }
+    const workspaces = options.agentService.reorderWorkspaces(ids as string[]);
+    sendJson(res, 200, { workspaces });
+    return;
+  }
+
+  if (segments.length === 3 && segments[1] === "workspaces") {
+    const id = parseWorkspaceId(segments[2] ?? "");
+    if (method === "PATCH") {
+      const body = await parseJsonObject(req);
+      rejectUnknownKeys(body, ["name", "path"]);
+      const name = optionalString(body, "name");
+      const workspacePath = optionalString(body, "path");
+      if (name === undefined && workspacePath === undefined) {
+        throw AppError.invalidRequest("至少需要修改 name 或 path");
+      }
+      const workspace = options.agentService.updateWorkspace(id, { name, path: workspacePath });
+      sendJson(res, 200, { workspace });
+      return;
+    }
+    if (method === "DELETE") {
+      await options.agentService.deleteWorkspace(id);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    throw AppError.methodNotAllowed("只支持 PATCH 或 DELETE");
   }
 
   if (segments.length === 2 && segments[1] === "attachments") {
@@ -440,10 +520,11 @@ async function handleRequest(
     }
     if (method === "POST") {
       const body = await parseJsonObject(req, { allowEmpty: true });
-      rejectUnknownKeys(body, ["title", "cwd"]);
+      rejectUnknownKeys(body, ["title", "cwd", "workspaceId"]);
       const title = optionalString(body, "title");
       const cwd = optionalString(body, "cwd");
-      const session = options.agentService.createSession({ title, cwd });
+      const workspaceId = optionalString(body, "workspaceId");
+      const session = options.agentService.createSession({ title, cwd, workspaceId });
       sendJson(res, 201, { session });
       return;
     }
@@ -459,15 +540,25 @@ async function handleRequest(
       }
       if (method === "PATCH") {
         const body = await parseJsonObject(req);
-        rejectUnknownKeys(body, ["title"]);
-        if (typeof body.title !== "string" || !body.title.trim()) {
-          throw AppError.invalidRequest("title 必须是非空字符串");
+        rejectUnknownKeys(body, ["title", "archived"]);
+        const hasTitle = body.title !== undefined;
+        const archived = optionalBoolean(body, "archived");
+        if (!hasTitle && archived === undefined) {
+          throw AppError.invalidRequest("至少需要修改 title 或 archived");
         }
-        const title = body.title.trim();
-        if (title.length > MAX_SESSION_TITLE_LENGTH) {
-          throw AppError.invalidRequest(`会话标题不得超过 ${MAX_SESSION_TITLE_LENGTH} 个字符`);
+        let title: string | undefined;
+        if (hasTitle) {
+          if (typeof body.title !== "string" || !body.title.trim()) {
+            throw AppError.invalidRequest("title 必须是非空字符串");
+          }
+          title = body.title.trim();
+          if (title.length > MAX_SESSION_TITLE_LENGTH) {
+            throw AppError.invalidRequest(`会话标题不得超过 ${MAX_SESSION_TITLE_LENGTH} 个字符`);
+          }
         }
-        const session = options.agentService.renameSession(id, title);
+        let session;
+        if (title !== undefined) session = options.agentService.renameSession(id, title);
+        if (archived !== undefined) session = options.agentService.setSessionArchived(id, archived);
         sendJson(res, 200, { session });
         return;
       }

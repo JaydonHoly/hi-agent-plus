@@ -552,3 +552,134 @@ test("host unavailability maps to 503 host_unavailable and restart recovers", as
   assert.equal(recovered.body.status, "idle");
   await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
 });
+
+test("workspaces, directory browsing, session archive, and cascade delete", async () => {
+  const initial = await apiRequest(baseUrl, token, "GET", "/v1/workspaces");
+  assert.equal(initial.status, 200);
+  const defaultWorkspace = initial.body.workspaces.find((item) => item.id === "default");
+  assert.ok(defaultWorkspace);
+  assert.equal(defaultWorkspace.name, "默认目录");
+  assert.equal(defaultWorkspace.path, profile.paths.workspaceDir);
+
+  const projectDir = path.join(profile.dir, "workspace-project");
+  const movedDir = path.join(profile.dir, "workspace-moved");
+  fs.mkdirSync(projectDir);
+  fs.mkdirSync(movedDir);
+  fs.writeFileSync(path.join(profile.dir, "workspace-file.txt"), "x");
+
+  const badCreate = await apiRequest(baseUrl, token, "POST", "/v1/workspaces", {
+    path: path.join(profile.dir, "missing-dir"),
+  });
+  assert.equal(badCreate.status, 400);
+  const missingPath = await apiRequest(baseUrl, token, "POST", "/v1/workspaces", { name: "x" });
+  assert.equal(missingPath.status, 400);
+
+  const created = await apiRequest(baseUrl, token, "POST", "/v1/workspaces", {
+    path: projectDir,
+    name: "项目",
+  });
+  assert.equal(created.status, 201);
+  const workspace = created.body.workspace;
+  assert.match(workspace.id, /^w_[0-9a-f]{32}$/);
+  assert.equal(workspace.name, "项目");
+
+  const duplicate = await apiRequest(baseUrl, token, "POST", "/v1/workspaces", {
+    path: projectDir,
+  });
+  assert.equal(duplicate.status, 400);
+
+  const dirListing = await apiRequest(baseUrl, token, "GET", "/v1/fs/directories");
+  assert.equal(dirListing.status, 200);
+  assert.equal(dirListing.body.path, "");
+  assert.ok(Array.isArray(dirListing.body.roots) && dirListing.body.roots.length > 0);
+  assert.ok(Array.isArray(dirListing.body.entries));
+  const dirPath = await apiRequest(
+    baseUrl,
+    token,
+    "GET",
+    `/v1/fs/directories?path=${encodeURIComponent(profile.dir)}`,
+  );
+  assert.equal(dirPath.status, 200);
+  assert.equal(dirPath.body.path, profile.dir);
+  assert.ok(dirPath.body.entries.some((entry) => entry.name === "workspace-project"));
+  assert.ok(!dirPath.body.entries.some((entry) => entry.name === "workspace-file.txt"));
+  const badQuery = await apiRequest(baseUrl, token, "GET", "/v1/fs/directories?other=1");
+  assert.equal(badQuery.status, 400);
+  const badDir = await apiRequest(
+    baseUrl,
+    token,
+    "GET",
+    `/v1/fs/directories?path=${encodeURIComponent(path.join(profile.dir, "nope"))}`,
+  );
+  assert.equal(badDir.status, 400);
+  const relativeDir = await apiRequest(baseUrl, token, "GET", "/v1/fs/directories?path=.");
+  assert.equal(relativeDir.status, 400);
+  const blankDir = await apiRequest(baseUrl, token, "GET", "/v1/fs/directories?path=%20%20");
+  assert.equal(blankDir.status, 400);
+  const tildeDir = await apiRequest(
+    baseUrl,
+    token,
+    "GET",
+    `/v1/fs/directories?path=${encodeURIComponent("~")}`,
+  );
+  assert.equal(tildeDir.status, 400);
+  const emptyPath = await apiRequest(baseUrl, token, "GET", "/v1/fs/directories?path=");
+  assert.equal(emptyPath.status, 200);
+  assert.equal(emptyPath.body.path, "");
+
+  const session = await createSession({ title: "归档会话", workspaceId: workspace.id });
+  assert.equal(session.workspaceId, workspace.id);
+  const archived = await apiRequest(baseUrl, token, "PATCH", `/v1/sessions/${session.id}`, {
+    archived: true,
+  });
+  assert.equal(archived.status, 200);
+  assert.equal(archived.body.session.archived, true);
+  assert.equal(archived.body.session.title, "归档会话");
+  const renamed = await apiRequest(baseUrl, token, "PATCH", `/v1/sessions/${session.id}`, {
+    title: "改名会话",
+    archived: false,
+  });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.body.session.title, "改名会话");
+  assert.equal(renamed.body.session.archived, false);
+  const emptyPatch = await apiRequest(baseUrl, token, "PATCH", `/v1/sessions/${session.id}`, {});
+  assert.equal(emptyPatch.status, 400);
+
+  const updated = await apiRequest(baseUrl, token, "PATCH", `/v1/workspaces/${workspace.id}`, {
+    name: "改名工作区",
+    path: movedDir,
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.workspace.name, "改名工作区");
+  assert.equal(updated.body.workspace.path, movedDir);
+  const movedSession = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+  assert.equal(movedSession.body.session.workingDirectory, movedDir);
+
+  const afterCreate = await apiRequest(baseUrl, token, "GET", "/v1/workspaces");
+  assert.equal(afterCreate.body.workspaces[0].id, workspace.id);
+  const orderIds = [
+    defaultWorkspace.id,
+    ...afterCreate.body.workspaces
+      .filter((item) => item.id !== defaultWorkspace.id)
+      .map((item) => item.id),
+  ];
+  const reordered = await apiRequest(baseUrl, token, "PUT", "/v1/workspaces/order", {
+    ids: orderIds,
+  });
+  assert.equal(reordered.status, 200);
+  assert.deepEqual(
+    reordered.body.workspaces.map((item) => item.id),
+    orderIds,
+  );
+  const badOrder = await apiRequest(baseUrl, token, "PUT", "/v1/workspaces/order", {
+    ids: [workspace.id],
+  });
+  assert.equal(badOrder.status, 400);
+
+  const forbiddenDelete = await apiRequest(baseUrl, token, "DELETE", "/v1/workspaces/default");
+  assert.equal(forbiddenDelete.status, 400);
+
+  const removed = await apiRequest(baseUrl, token, "DELETE", `/v1/workspaces/${workspace.id}`);
+  assert.equal(removed.status, 204);
+  assert.equal((await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`)).status, 404);
+});

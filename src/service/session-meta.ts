@@ -3,12 +3,20 @@ import fs from "node:fs";
 import { AppError } from "../shared/errors.js";
 import { writeFileAtomic } from "../shared/fs.js";
 import type { Logger } from "../shared/log.js";
-import { isValidSessionId, resolveUserPath, sessionMetaFile, type HipsPaths } from "../shared/paths.js";
-import { MAX_SESSION_TITLE_LENGTH, type SessionMeta } from "../shared/protocol.js";
+import {
+  isValidSessionId,
+  isValidWorkspaceId,
+  resolveUserPath,
+  sessionMetaFile,
+  type HipsPaths,
+} from "../shared/paths.js";
+import { MAX_SESSION_TITLE_LENGTH, type SessionMeta, type WorkspaceMeta } from "../shared/protocol.js";
+import type { WorkspaceStore } from "./workspace-store.js";
 
 export interface CreateSessionInput {
   title?: string;
   cwd?: string;
+  workspaceId?: string;
 }
 
 const DEFAULT_TITLE = "新会话";
@@ -28,7 +36,11 @@ function assertSessionId(id: string): void {
   }
 }
 
-function parseMeta(text: string, expectedId: string): SessionMeta {
+function parseMeta(
+  text: string,
+  expectedId: string,
+  workspaceStore: WorkspaceStore,
+): { meta: SessionMeta; migrated: boolean } {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -47,52 +59,101 @@ function parseMeta(text: string, expectedId: string): SessionMeta {
   ) {
     throw new Error("会话元数据字段不完整");
   }
+  if (meta.archived !== undefined && typeof meta.archived !== "boolean") {
+    throw new Error("会话归档字段不合法");
+  }
+  let migrated = meta.archived === undefined;
+  let workingDirectory = meta.workingDirectory;
+  let workspaceId =
+    typeof meta.workspaceId === "string" && meta.workspaceId ? meta.workspaceId : null;
+  if (workspaceId) {
+    const known = isValidWorkspaceId(workspaceId) ? workspaceStore.get(workspaceId) : null;
+    if (!known) workspaceId = null;
+  }
+  if (!workspaceId) {
+    migrated = true;
+    let workspace: WorkspaceMeta | null = workspaceStore.findByPath(workingDirectory);
+    if (!workspace) {
+      try {
+        workspace = workspaceStore.ensureForPath(workingDirectory);
+      } catch {
+        workspace = workspaceStore.defaultWorkspace();
+        workingDirectory = workspace.path;
+      }
+    }
+    workspaceId = workspace.id;
+  }
   return {
-    schemaVersion: 1,
-    id: meta.id,
-    title: meta.title,
-    workingDirectory: meta.workingDirectory,
-    createdAt: meta.createdAt,
-    updatedAt: meta.updatedAt,
+    meta: {
+      schemaVersion: 1,
+      id: meta.id,
+      title: meta.title,
+      workingDirectory,
+      workspaceId,
+      archived: meta.archived === true,
+      createdAt: meta.createdAt,
+      updatedAt: meta.updatedAt,
+    },
+    migrated,
   };
+}
+
+function assertDirectory(workingDirectory: string): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(workingDirectory);
+  } catch {
+    throw AppError.invalidRequest(`工作目录不存在: ${workingDirectory}`);
+  }
+  if (!stat.isDirectory()) {
+    throw AppError.invalidRequest(`工作目录不是目录: ${workingDirectory}`);
+  }
 }
 
 export class SessionMetaStore {
   constructor(
     private readonly paths: HipsPaths,
     private readonly logger: Logger,
-    private readonly defaultWorkspaceDir: string = paths.workspaceDir,
+    private readonly workspaceStore: WorkspaceStore,
   ) {}
 
   create(input: CreateSessionInput = {}): SessionMeta {
     const title = normalizeTitle(input.title);
-    let workingDirectory: string;
-    if (input.cwd === undefined) {
-      workingDirectory = this.defaultWorkspaceDir;
-    } else {
-      if (!input.cwd.trim()) throw AppError.invalidRequest("工作目录不能为空");
-      workingDirectory = resolveUserPath(input.cwd);
-    }
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(workingDirectory);
-    } catch {
-      throw AppError.invalidRequest(`工作目录不存在: ${workingDirectory}`);
-    }
-    if (!stat.isDirectory()) {
-      throw AppError.invalidRequest(`工作目录不是目录: ${workingDirectory}`);
-    }
+    const workspace = this.resolveWorkspace(input);
     const now = new Date().toISOString();
     const meta: SessionMeta = {
       schemaVersion: 1,
       id: `s_${randomUUID().replaceAll("-", "")}`,
       title,
-      workingDirectory,
+      workingDirectory: workspace.path,
+      workspaceId: workspace.id,
+      archived: false,
       createdAt: now,
       updatedAt: now,
     };
     this.write(meta);
     return meta;
+  }
+
+  private resolveWorkspace(input: CreateSessionInput): WorkspaceMeta {
+    if (input.workspaceId !== undefined) {
+      if (input.cwd !== undefined) {
+        throw AppError.invalidRequest("cwd 与 workspaceId 只能指定一个");
+      }
+      if (!input.workspaceId.trim()) throw AppError.invalidRequest("工作区 ID 不能为空");
+      const workspace = this.workspaceStore.require(input.workspaceId);
+      assertDirectory(workspace.path);
+      return workspace;
+    }
+    if (input.cwd !== undefined) {
+      if (!input.cwd.trim()) throw AppError.invalidRequest("工作目录不能为空");
+      const workingDirectory = resolveUserPath(input.cwd);
+      assertDirectory(workingDirectory);
+      return this.workspaceStore.ensureForPath(workingDirectory);
+    }
+    const fallback = this.workspaceStore.defaultWorkspace();
+    assertDirectory(fallback.path);
+    return fallback;
   }
 
   get(id: string): SessionMeta | null {
@@ -106,7 +167,15 @@ export class SessionMetaStore {
       throw AppError.internal(`读取会话元数据失败: ${(error as Error).message}`);
     }
     try {
-      return parseMeta(text, id);
+      const { meta, migrated } = parseMeta(text, id, this.workspaceStore);
+      if (migrated) {
+        try {
+          this.write(meta);
+        } catch (error) {
+          this.logger.warn(`migrate session meta failed: ${file}: ${(error as Error).message}`);
+        }
+      }
+      return meta;
     } catch (error) {
       this.logger.warn(`session meta corrupt: ${file}: ${(error as Error).message}`);
       throw AppError.internal(`会话元数据损坏: ${id}`);
@@ -134,7 +203,19 @@ export class SessionMetaStore {
       if (!isValidSessionId(id)) continue;
       const file = sessionMetaFile(this.paths, id);
       try {
-        metas.push(parseMeta(fs.readFileSync(file, "utf8"), id));
+        const { meta, migrated } = parseMeta(
+          fs.readFileSync(file, "utf8"),
+          id,
+          this.workspaceStore,
+        );
+        if (migrated) {
+          try {
+            this.write(meta);
+          } catch (error) {
+            this.logger.warn(`migrate session meta failed: ${file}: ${(error as Error).message}`);
+          }
+        }
+        metas.push(meta);
       } catch (error) {
         this.logger.warn(`skip session meta ${file}: ${(error as Error).message}`);
       }
@@ -156,6 +237,25 @@ export class SessionMetaStore {
     meta.updatedAt = new Date().toISOString();
     this.write(meta);
     return meta;
+  }
+
+  setArchived(id: string, archived: boolean): SessionMeta | null {
+    assertSessionId(id);
+    const meta = this.get(id);
+    if (!meta) return null;
+    if (meta.archived === archived) return meta;
+    meta.archived = archived;
+    this.write(meta);
+    return meta;
+  }
+
+  updateWorkingDirectoryByWorkspace(workspaceId: string, workingDirectory: string): void {
+    for (const meta of this.list()) {
+      if (meta.workspaceId !== workspaceId) continue;
+      if (meta.workingDirectory === workingDirectory) continue;
+      meta.workingDirectory = workingDirectory;
+      this.write(meta);
+    }
   }
 
   touch(id: string): SessionMeta | null {

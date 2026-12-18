@@ -10,6 +10,7 @@ import {
   type SessionMeta,
   type SessionSnapshot,
   type SessionSummary,
+  type WorkspaceMeta,
 } from "../shared/protocol.js";
 import {
   initProfile,
@@ -37,6 +38,8 @@ export const USAGE = {
   run        提交一次任务并等待结果
   chat       进入交互式多轮会话
   sessions   列出会话
+  workspace  管理工作区（list/create/rename/set-path/delete/sessions）
+  session    管理会话（create/rename/archive/unarchive/delete）
   restart    重启唯一 hibo Host，使配置和技能生效
   stop       停止本地服务及其 hibo Host
 
@@ -50,6 +53,19 @@ export const USAGE = {
   run: "用法: hips run <text...> [--session <id>] [--cwd <dir>] [--delivery <steer|interrupt|next_turn>]",
   chat: "用法: hips chat [--session <id>] [--cwd <dir>]",
   sessions: "用法: hips sessions",
+  workspace: `用法: hips workspace <子命令> [options]
+  list
+  create --path <绝对路径> [--name <名称>]
+  rename <工作区ID> --name <名称>
+  set-path <工作区ID> --path <绝对路径>
+  delete <工作区ID>
+  sessions <工作区ID>`,
+  session: `用法: hips session <子命令> [options]
+  create --workspace <工作区ID> [--title <标题>]
+  rename <会话ID> <新标题>
+  archive <会话ID>
+  unarchive <会话ID>
+  delete <会话ID>`,
   restart: "用法: hips restart",
   stop: "用法: hips stop",
 } as const;
@@ -132,6 +148,20 @@ function oneLine(text: string, maxLength: number): string {
 
 function isBusySnapshot(snapshot: SessionSnapshot): boolean {
   return Boolean(snapshot.active_turn) || snapshot.pending_inputs.length > 0 || Boolean(snapshot.blocked);
+}
+
+function workspaceLabel(workspace: WorkspaceMeta): string {
+  return workspace.name.trim() || path.basename(workspace.path) || workspace.path;
+}
+
+function printTable(header: string[], rows: string[][]): void {
+  const widths = header.map((title, index) =>
+    Math.max(displayWidth(title), ...rows.map((row) => displayWidth(row[index] ?? ""))),
+  );
+  const formatRow = (cells: string[]): string =>
+    cells.map((cell, index) => padCell(cell, widths[index] ?? 0)).join("  ");
+  out(`${formatRow(header).trimEnd()}\n`);
+  for (const row of rows) out(`${formatRow(row).trimEnd()}\n`);
 }
 
 function displayWidth(text: string): number {
@@ -727,6 +757,193 @@ export async function commandSessions(home: string, args: string[]): Promise<num
   out(`${formatRow(header).trimEnd()}\n`);
   for (const row of rows) out(`${formatRow(row).trimEnd()}\n`);
   return 0;
+}
+
+export async function commandWorkspace(home: string, args: string[]): Promise<number> {
+  const subcommand = args[0];
+  const rest = args.slice(1);
+  if (!subcommand || subcommand === "--help" || subcommand === "-h") {
+    out(`${USAGE.workspace}\n`);
+    return 0;
+  }
+  if (subcommand === "list") {
+    const { flags } = parseOptions(rest, []);
+    if (flags.has("help")) {
+      out(`${USAGE.workspace}\n`);
+      return 0;
+    }
+    const client = await ensureService(home);
+    const { workspaces } = await client.listWorkspaces();
+    if (workspaces.length === 0) {
+      out("暂无工作区\n");
+      return 0;
+    }
+    printTable(
+      ["ID", "名称", "路径"],
+      workspaces.map((item) => [item.id, workspaceLabel(item), item.path]),
+    );
+    return 0;
+  }
+  if (subcommand === "create") {
+    const parsed = parseOptions(rest, ["path", "name"]);
+    if (parsed.flags.has("help")) {
+      out(`${USAGE.workspace}\n`);
+      return 0;
+    }
+    const workspacePath = parsed.values.path?.trim();
+    if (!workspacePath) throw new CliError("缺少 --path");
+    const client = await ensureService(home);
+    const { workspace } = await client.createWorkspace({
+      path: path.resolve(process.cwd(), workspacePath),
+      name: parsed.values.name,
+    });
+    out(`已创建工作区 ${workspace.id} ${workspaceLabel(workspace)} ${workspace.path}\n`);
+    return 0;
+  }
+  if (subcommand === "rename") {
+    const parsed = parseOptions(rest, ["name"]);
+    if (parsed.flags.has("help")) {
+      out(`${USAGE.workspace}\n`);
+      return 0;
+    }
+    const id = parsed.positionals[0]?.trim();
+    if (!id) throw new CliError("缺少工作区 ID");
+    if (parsed.values.name === undefined) throw new CliError("缺少 --name");
+    const client = await ensureService(home);
+    const { workspace } = await client.updateWorkspace(id, { name: parsed.values.name });
+    out(`已重命名工作区 ${workspace.id} ${workspaceLabel(workspace)}\n`);
+    return 0;
+  }
+  if (subcommand === "set-path") {
+    const parsed = parseOptions(rest, ["path"]);
+    if (parsed.flags.has("help")) {
+      out(`${USAGE.workspace}\n`);
+      return 0;
+    }
+    const id = parsed.positionals[0]?.trim();
+    if (!id) throw new CliError("缺少工作区 ID");
+    const workspacePath = parsed.values.path?.trim();
+    if (!workspacePath) throw new CliError("缺少 --path");
+    const client = await ensureService(home);
+    const { workspace } = await client.updateWorkspace(id, {
+      path: path.resolve(process.cwd(), workspacePath),
+    });
+    out(`已修改工作区路径 ${workspace.id} ${workspace.path}\n`);
+    return 0;
+  }
+  if (subcommand === "delete") {
+    const parsed = parseOptions(rest, []);
+    if (parsed.flags.has("help")) {
+      out(`${USAGE.workspace}\n`);
+      return 0;
+    }
+    const id = parsed.positionals[0]?.trim();
+    if (!id) throw new CliError("缺少工作区 ID");
+    const client = await ensureService(home);
+    await client.deleteWorkspace(id);
+    out(`已删除工作区 ${id}\n`);
+    return 0;
+  }
+  if (subcommand === "sessions") {
+    const parsed = parseOptions(rest, []);
+    if (parsed.flags.has("help")) {
+      out(`${USAGE.workspace}\n`);
+      return 0;
+    }
+    const id = parsed.positionals[0]?.trim();
+    if (!id) throw new CliError("缺少工作区 ID");
+    const client = await ensureService(home);
+    const { workspaces } = await client.listWorkspaces();
+    if (!workspaces.some((item) => item.id === id)) {
+      throw new CliError(`工作区不存在: ${id}`);
+    }
+    const { sessions } = await client.listSessions();
+    const rows = sessions.filter((item) => item.session.workspaceId === id);
+    if (rows.length === 0) {
+      out("暂无会话\n");
+      return 0;
+    }
+    printTable(
+      ["ID", "状态", "归档", "标题", "更新时间"],
+      rows.map((item) => [
+        item.session.id,
+        item.status,
+        item.session.archived ? "是" : "否",
+        item.session.title,
+        item.session.updatedAt,
+      ]),
+    );
+    return 0;
+  }
+  throw new CliError(`未知 workspace 子命令: ${subcommand}\n${USAGE.workspace}`);
+}
+
+export async function commandSession(home: string, args: string[]): Promise<number> {
+  const subcommand = args[0];
+  const rest = args.slice(1);
+  if (!subcommand || subcommand === "--help" || subcommand === "-h") {
+    out(`${USAGE.session}\n`);
+    return 0;
+  }
+  if (subcommand === "create") {
+    const parsed = parseOptions(rest, ["workspace", "title"]);
+    if (parsed.flags.has("help")) {
+      out(`${USAGE.session}\n`);
+      return 0;
+    }
+    const workspaceId = parsed.values.workspace?.trim();
+    if (!workspaceId) throw new CliError("缺少 --workspace");
+    const client = await ensureService(home);
+    const { session } = await client.createSession({
+      workspaceId,
+      title: parsed.values.title,
+    });
+    out(`已创建会话 ${session.id} ${session.title}\n`);
+    return 0;
+  }
+  if (subcommand === "rename") {
+    const parsed = parseOptions(rest, []);
+    if (parsed.flags.has("help")) {
+      out(`${USAGE.session}\n`);
+      return 0;
+    }
+    const id = parsed.positionals[0]?.trim();
+    const title = parsed.positionals.slice(1).join(" ").trim();
+    if (!id) throw new CliError("缺少会话 ID");
+    if (!title) throw new CliError("缺少新标题");
+    const client = await ensureService(home);
+    const { session } = await client.updateSession(id, { title });
+    out(`已重命名会话 ${session.id} ${session.title}\n`);
+    return 0;
+  }
+  if (subcommand === "archive" || subcommand === "unarchive") {
+    const parsed = parseOptions(rest, []);
+    if (parsed.flags.has("help")) {
+      out(`${USAGE.session}\n`);
+      return 0;
+    }
+    const id = parsed.positionals[0]?.trim();
+    if (!id) throw new CliError("缺少会话 ID");
+    const archived = subcommand === "archive";
+    const client = await ensureService(home);
+    const { session } = await client.updateSession(id, { archived });
+    out(`${archived ? "已归档" : "已取消归档"}会话 ${session.id}\n`);
+    return 0;
+  }
+  if (subcommand === "delete") {
+    const parsed = parseOptions(rest, []);
+    if (parsed.flags.has("help")) {
+      out(`${USAGE.session}\n`);
+      return 0;
+    }
+    const id = parsed.positionals[0]?.trim();
+    if (!id) throw new CliError("缺少会话 ID");
+    const client = await ensureService(home);
+    await client.deleteSession(id);
+    out(`已删除会话 ${id}\n`);
+    return 0;
+  }
+  throw new CliError(`未知 session 子命令: ${subcommand}\n${USAGE.session}`);
 }
 
 export async function commandRestart(home: string, args: string[]): Promise<number> {

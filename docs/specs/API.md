@@ -118,7 +118,75 @@ Host 不可用时 `host` 为：
 {"status":"unavailable","message":"..."}
 ```
 
-`GET /v1/info` 在 Host 不可用时仍返回 `200`。
+`GET /v1/info` 在 Host 不可用时仍返回 `200`。`defaultWorkspace` 取默认工作区记录的当前路径。
+
+### 工作区接口
+
+工作区保存在 `app/workspaces.json`，由服务端按数组顺序展示（第一项在最前，新工作区创建时置顶）。默认工作区 id 固定为 `default`，名称初始为 `默认目录`，可以重命名、修改路径和调整顺序，但不能删除。
+
+#### `GET /v1/workspaces`
+
+返回 `{ "workspaces": [WorkspaceMeta] }`，按当前顺序排列：
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "w_0123456789abcdef0123456789abcdef",
+  "name": "项目",
+  "path": "D:\\projects\\foo",
+  "createdAt": "2026-12-17T03:00:00.000Z"
+}
+```
+
+`name` 可以为空字符串；展示名取 `name` 去除首尾空白后的值，空时回退为路径最后一段。
+
+#### `POST /v1/workspaces`
+
+请求体：`{"path":"D:\\projects\\foo","name":"可选名称"}`。
+
+- `path` 必须是非空字符串，指向已存在的目录。服务端保存规范化后的绝对路径。
+- 同一路径（按规范路径比较）不能重复登记，冲突返回 `400 invalid_request`。
+- `name` 可省略或为空；最长 100 字符。
+- 新工作区插入列表首位。返回 `201 { "workspace": WorkspaceMeta }`。
+
+#### `PATCH /v1/workspaces/{id}`
+
+请求体：`{"name":"新名称","path":"D:\\new-path"}`，两项至少给一项。
+
+- `name` 可为空字符串；最长 100 字符。
+- `path` 必须是已存在的目录，且不能与其他工作区重复。
+- 修改路径会同步更新该工作区所有会话的 `workingDirectory`。
+- 返回 `200 { "workspace": WorkspaceMeta }`。
+
+#### `PUT /v1/workspaces/order`
+
+请求体：`{"ids":["id1","id2"]}`。必须恰好包含全部现有工作区 ID 且无重复，否则返回 `400 invalid_request`。返回 `200 { "workspaces": [WorkspaceMeta] }`。
+
+#### `DELETE /v1/workspaces/{id}`
+
+- 默认工作区返回 `400 invalid_request`。
+- 先终止并清理该工作区下全部会话（含归档会话），再删除工作区记录。
+- 成功返回 `204`；工作区不存在返回 `404 not_found`。
+- 共享记忆、工作目录文件与配置不删除。
+
+#### `GET /v1/fs/directories`
+
+查询参数：`path` 可选，必须是已存在的目录绝对路径；省略或空字符串返回根/磁盘列表。
+
+返回：
+
+```json
+{
+  "path": "D:\\projects",
+  "parent": "D:\\",
+  "roots": ["C:\\", "D:\\"],
+  "entries": [{ "name": "foo", "path": "D:\\projects\\foo" }]
+}
+```
+
+- 只返回目录项，按名称排序。
+- `path` 为空时 `path` 为 `""`、`parent` 为 `null`，`entries` 列出所有可用根路径。
+- 非法路径、非目录或无法读取返回 `400 invalid_request`；未知查询参数返回 `400 invalid_request`。
 
 ### `GET /v1/sessions`
 
@@ -153,22 +221,37 @@ Host 不可用时 `host` 为：
   "id": "s_0123456789abcdef0123456789abcdef",
   "title": "会话标题",
   "workingDirectory": "D:\\projects\\foo",
+  "workspaceId": "w_0123456789abcdef0123456789abcdef",
+  "archived": false,
   "createdAt": "2026-12-17T03:00:00.000Z",
   "updatedAt": "2026-12-17T03:00:00.000Z"
 }
 ```
+
+旧版元数据缺失 `workspaceId` 或 `archived` 时，服务读取时按工作目录匹配或自动登记工作区并回写补全。
+
+`GET /v1/sessions` 返回全部会话（包含已归档会话），由调用方按 `archived` 过滤。
 
 ### `POST /v1/sessions`
 
 请求体：
 
 ```json
+{"title":"可选标题","workspaceId":"w_xxx"}
+```
+
+或兼容旧调用：
+
+```json
 {"title":"可选标题","cwd":"D:\\projects\\foo"}
 ```
 
-- `cwd` 可省略。省略时使用默认 workspace。
-- 提供 `cwd` 时必须是非空字符串，且是已存在的目录。空白字符串返回 `400 invalid_request`。
+- `workspaceId` 与 `cwd` 最多提供一个。两者都提供返回 `400 invalid_request`。
+- `workspaceId` 必须是已存在的工作区，会话工作目录取工作区当前路径。
+- 提供 `cwd` 时必须是非空字符串且是已存在的目录；匹配到已有工作区时归入该工作区，否则自动登记一个无名工作区（置顶）并让会话属于它。
+- 两者都省略时使用默认工作区。
 - 标题为空或省略时使用 `新会话`。
+- 新会话 `archived` 为 `false`。
 - 返回 `201 { "session": SessionMeta }`。
 
 ### `GET /v1/sessions/{id}`
@@ -187,16 +270,19 @@ Host 不可用时 `host` 为：
 
 ### `PATCH /v1/sessions/{id}`
 
-请求体：`{"title":"新标题"}`。标题去除首尾空白后必须非空，最长 200 字符。非法标题在查询会话是否存在之前返回 `400 invalid_request`。
+请求体：`{"title":"新标题","archived":true}`，两项至少给一项。
 
-返回 `200 { "session": SessionMeta }`。
+- `title` 去除首尾空白后必须非空，最长 200 字符。非法标题在查询会话是否存在之前返回 `400 invalid_request`。
+- `archived` 为布尔值：`true` 归档并隐藏，`false` 取消归档。
+- 归档只改元数据，不中断运行中的 Turn。
+- 返回 `200 { "session": SessionMeta }`。
 
 ### `DELETE /v1/sessions/{id}`
 
-- 先取消并等待在途 Turn，再调用 hibo `deleteData()`，成功后删除元数据文件。
+- 直接调用 hibo `deleteData()` 终止该会话的运行并清理执行数据，然后删除元数据文件；不等待 Turn 取消。
 - 成功返回 `204`，无响应体。
 - 元数据不存在也返回 `204`。
-- 等待空闲超过 10 秒返回 `409 busy`，保留元数据。
+- hibo 返回 `not_found` 时仍删除元数据；Host 不可用等其他错误保留元数据并返回对应错误。
 - 共享记忆不删除。
 
 ### `POST /v1/sessions/{id}/messages`
@@ -336,7 +422,8 @@ data: {"v":1,"type":"...","ts":"...","cursor":"1","turn_id":"...","data":{}}
 - 消息提交以 `(sessionId, clientId)` 幂等。重试必须复用同一个 `clientId`。
 - `cancel`、`resume`、`DELETE`、`HostManager.restart` 和服务停止都可由客户端安全重试。
 - 会话元数据写入使用同目录临时文件加 rename。
-- 删除会话先清 hibo 执行数据，再删元数据。hibo 删除失败时保留元数据。
+- 删除会话直接清 hibo 执行数据，再删元数据。hibo 删除失败（`not_found` 除外）时保留元数据。
+- 工作区记录写入使用同目录临时文件加 rename。
 
 ## 7. 安全边界
 

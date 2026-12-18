@@ -90,6 +90,22 @@ export const ICONS = {
     paths:
       '<path d="M1.28149 3.88831H14.7187"/><path d="M5.41602 3.88833V2.47962C5.41602 2.29282 5.52492 2.11366 5.71876 1.98157C5.9126 1.84948 6.17551 1.77527 6.44964 1.77527H9.55053C9.82466 1.77527 10.0876 1.84948 10.2814 1.98157C10.4753 2.11366 10.5842 2.29282 10.5842 2.47962V3.88833"/><path d="M2.57349 3.88831L3.19366 13.2943C3.21937 13.5502 3.33952 13.7872 3.53065 13.9593C3.72178 14.1313 3.97016 14.2259 4.22729 14.2246H11.7728C12.0299 14.2259 12.2783 14.1313 12.4694 13.9593C12.6605 13.7872 12.7807 13.5502 12.8064 13.2943L13.4266 3.88831"/><path d="M6.44946 6.98926V11.1238"/><path d="M9.55054 6.98926V11.1238"/>',
   },
+  settings: {
+    paths:
+      '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>',
+  },
+  archive: {
+    paths:
+      '<rect x="2" y="2.5" width="12" height="3" rx="1"/><path d="M3.2 5.5V12.4C3.2 12.9 3.6 13.3 4.1 13.3H11.9C12.4 13.3 12.8 12.9 12.8 12.4V5.5"/><path d="M8 7.5V11.2M6.4 9.6L8 11.2L9.6 9.6"/>',
+  },
+  unarchive: {
+    paths:
+      '<rect x="2" y="2.5" width="12" height="3" rx="1"/><path d="M3.2 5.5V12.4C3.2 12.9 3.6 13.3 4.1 13.3H11.9C12.4 13.3 12.8 12.9 12.8 12.4V5.5"/><path d="M8 11.2V7.5M6.4 9.1L8 7.5L9.6 9.1"/>',
+  },
+  grip: {
+    paths:
+      '<circle cx="5.5" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="5.5" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="5.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="12" r="1" fill="currentColor" stroke="none"/>',
+  },
 } as const;
 
 export type IconName = keyof typeof ICONS;

@@ -17,8 +17,8 @@
 ```text
 ~/.hips/
 ├── config.toml                 # 唯一模型配置。应用写入，hibo 启动时读取。
-├── skills/                     # 共享 Skills。hibo 启动时读取。
-├── workspace/                  # hibo Host 的默认工作目录。
+├── skills/                     # 共享 Skills。hibo 启动时读取；含内置 hips-workspace-tools Skill。
+├── workspace/                  # hibo Host 的默认工作目录（默认工作区初始路径）。
 ├── data/                       # hibo Host 独占的执行数据、记忆、附件、产物、任务。
 ├── logs/
 │   ├── agent.log               # hibo 日志。
@@ -29,8 +29,9 @@
 │   ├── service.json            # 本地服务发现文件。
 │   └── service.lock            # 本地服务当前实例记录（pid/token/startedAt）。
 └── app/
+    ├── workspaces.json         # 工作区元数据与展示顺序。
     └── session-meta/
-        └── <session-id>.json   # 应用会话元数据。
+        └── <session-id>.json   # 应用会话元数据（标题、工作目录、工作区、归档标记）。
 ```
 
 目录覆盖顺序：`--home <dir>` > `HIPS_HOME` > `~/.hips`。
@@ -66,10 +67,12 @@ graph TD
   API --> AS
   API --> HM
   API --> STATIC["service/web-static.ts<br/>静态资源与启动注入"]
+  API --> FS["service/fs-browse.ts<br/>目录列表（目录选择器）"]
   STATIC --> WEBDIST["web-dist/<br/>Vite 构建产物"]
   WEB["web/<br/>React 页面与控制器"] -->|"HTTP + Bearer token<br/>127.0.0.1"| API
   WEB -->|"npm run build"| WEBDIST
   AS --> SM["service/session-meta.ts<br/>会话元数据"]
+  AS --> WS["service/workspace-store.ts<br/>工作区元数据与顺序"]
   AS --> HM
   HM -->|"SDK HTTP/JSON"| HOST["hibo Host<br/>hibo.exe"]
   HM -->|"子进程"| HOST
@@ -79,13 +82,19 @@ graph TD
   HOST -->|"写入发现文件"| RUNAPI["run/api.json"]
   HM -->|"读取探测、停止或残留时删除"| RUNAPI
   AS --> META["app/session-meta/"]
-  SI --> RUN["run/service.json · service.lock"]
+  WS --> WSFILE["app/workspaces.json"]
   PROF --> CFG
+  PROF --> BSKILL["skills/hips-workspace-tools/SKILL.md"]
+  CMD -->|"CLI tool commands"| LC
+  BSKILL -.->|"Agent 通过 shell 调用 hips workspace/session"| CMD
+  SI --> RUN["run/service.json · service.lock"]
   HOST --> MODEL["模型供应商"]
   HOST --> WORK["会话工作目录（绝对路径）"]
 
   HM -. "启动失败、残留 api.json、子进程退出" .-> API
   AS -. "hibo 不可用或调用失败" .-> API
+  WS -. "非法/重复路径、损坏文件" .-> API
+  FS -. "目录不存在、不可读" .-> API
   STATIC -. "缺失资源、路径非法" .-> API
   WEB -. "host_unavailable · 事件流断开" .-> API
 ```
@@ -100,11 +109,11 @@ graph TD
 依赖方向：
 
 - `cli` 通过本地 HTTP API 访问会话和 Host。`hips init` 直接调用 `profile.ts`；`cli/local-client.ts` 用 `profile.ts` 的 `isProfileInitialized` 判断能否自动拉起服务。`hips serve` 只在执行该命令时动态加载 `service/main.ts`；其他 CLI 命令不加载 hibo 依赖。
-- `http-api.ts` 调用 `agent-service.ts`。Host 状态、重启和停止调用 `host-manager.ts`。
+- `http-api.ts` 调用 `agent-service.ts` 与 `fs-browse.ts`。Host 状态、重启和停止调用 `host-manager.ts`。目录列表只读，供 Web 目录选择器使用。
 - `http-api.ts` 调用 `web-static.ts` 提供无鉴权的 GET 静态入口。`web-static.ts` 只读取 `web-dist/`，把服务 token、版本与协议注入 `index.html`。它只依赖 Node 标准库和 `shared/errors.ts`，不读取会话或 Host 状态。
-- `agent-service.ts` 调用 `host-manager.ts` 取当前 SDK 客户端与 Host 连接信息，并直接读取 hibo Host 的 SSE 接口。它调用 `session-meta.ts` 读写元数据。
+- `agent-service.ts` 调用 `host-manager.ts` 取当前 SDK 客户端与 Host 连接信息，并直接读取 hibo Host 的 SSE 接口。它调用 `session-meta.ts` 与 `workspace-store.ts` 读写元数据，并编排工作区路径变更后的会话更新与删除工作区时的会话清理。
 - `host-manager.ts` 是唯一持有 `AgentClient` 和 Host 子进程的模块。它读取 `run/api.json`，并在停止、替换旧 Host 或清理失效发现文件时删除该文件。
-- `session-meta.ts` 依赖 `shared/paths.ts`、`shared/errors.ts`、`shared/fs.ts`、`shared/log.ts` 和 `shared/protocol.ts`。`profile.ts` 只依赖 `shared/paths.ts` 和 Node 标准库。
+- `session-meta.ts` 依赖 `shared/paths.ts`、`shared/errors.ts`、`shared/fs.ts`、`shared/log.ts`、`shared/protocol.ts` 和 `workspace-store.ts`，用于解析/迁移会话所属工作区。`workspace-store.ts` 只负责 `app/workspaces.json`；默认工作区记录 id 为 `default`。`profile.ts` 依赖 `shared/paths.ts`、`builtin-skill.ts` 和 Node 标准库。
 - 只有 `service-instance.ts` 写 `run/service.json` 和 `run/service.lock`，并持有本地服务单实例通道。
 - 只有 hibo Host 写 `data/`、`logs/agent.log`、`run/agent.lock` 和正常写入 `run/api.json`。应用不读写 `data/` 下的 hibo 执行数据。`HostManager` 读取并清理 `run/api.json` 属于 Host 生命周期管理。
 
@@ -112,10 +121,16 @@ graph TD
 
 ```mermaid
 flowchart TD
-  U["CLI 调用方"] -->|"POST /v1/sessions"| API["http-api.ts"]
+  U["CLI 调用方 / hibo Agent Skill"] -->|"workspace/session 工具命令"| CLI["cli/commands.ts"]
+  CLI -->|"HTTP /v1"| API["http-api.ts"]
+  U2["外部 HTTP 调用方"] -->|"POST /v1/sessions · CRUD /v1/workspaces"| API
+  API -->|"工作区 CRUD / 排序"| WS["workspace-store.ts"]
+  API -->|"目录列表"| FS["fs-browse.ts"]
+  WS -->|"原子写"| WSFILE["app/workspaces.json"]
   API -->|"创建元数据"| SM["session-meta.ts"]
+  SM -->|"读取工作区归属"| WS
   SM -->|"原子写"| META["app/session-meta/<id>.json"]
-  U -->|"POST /v1/sessions/{id}/messages<br/>clientId · delivery"| API
+  U2 -->|"POST /v1/sessions/{id}/messages<br/>clientId · delivery"| API
   API -->|"校验并附工作目录上下文"| AS["agent-service.ts"]
   AS -->|"读会话工作目录"| SM
   AS -->|"SDK submitMessage"| HM["host-manager.ts"]
@@ -129,20 +144,23 @@ flowchart TD
   HM -->|"当前连接信息与代次 signal"| AS
   AS -->|"按 cursor 转发，不复制"| API
   API -->|"SSE 帧 / JSON 回放"| U
-  U -->|"DELETE /v1/sessions/{id}"| API
-  API -->|"停 Turn → deleteData() → 删元数据"| AS
-  AS -->|"清理执行数据"| HOST
+  U2 -->|"DELETE /v1/sessions/{id}"| API
+  API -->|"直接 deleteData() → 删元数据"| AS
+  AS -->|"终止运行并清理执行数据"| HOST
   AS -->|"删除元数据文件"| SM
 
   WEB["Web 页面<br/>web/"] -->|"GET / · /assets/*<br/>构建产物"| STATIC["service/web-static.ts"]
   STATIC -->|"注入 boot JSON 的 index.html"| WEB
-  WEB -->|"GET /v1/sessions · GET /v1/info<br/>POST/PATCH/DELETE · SSE"| API
-  API -->|"会话状态、lastTurn · 事件帧"| WEB
-  WEB -->|"localStorage：活动会话、额外工作区、已读 Turn ID"| BROWSER["浏览器本地存储"]
+  WEB -->|"GET /v1/sessions · /v1/workspaces · /v1/info<br/>PATCH/DELETE · SSE"| API
+  WEB -->|"GET /v1/fs/directories（目录选择器）"| API
+  API -->|"会话状态、lastTurn、工作区 · 事件帧"| WEB
+  WEB -->|"localStorage：活动会话、已读 Turn ID、重试标记"| BROWSER["浏览器本地存储"]
 
   HOST -. "启动/重启失败、退出" .-> HM
   HM -. "host_unavailable" .-> API
   SM -. "非法路径、损坏文件" .-> API
+  WS -. "非法/重复路径、损坏文件" .-> API
+  FS -. "目录不存在、不可读" .-> API
 ```
 
 Web 数据流不变量：
@@ -151,8 +169,12 @@ Web 数据流不变量：
 - SSE 重连复用最后处理的持久事件 cursor。`model.delta` 的 cursor 为 `null`，前端只把它作为暂态流式文本，`model.committed` 到达后以冻结文本为准。
 - 阻塞 Turn 重试成功后，hibo 快照在 Turn 结束前仍保留 `blocked` 记录。前端在 `hips.resumedTurns.v1` 记录本地重试标记。标记有效时，活动会话保持 `running`，不因轮询中的残留 `blocked` 禁用输入或重现横幅。收到新的 `turn.blocked`、`turn.ended`、`turn.started` 事件，或会话状态变为 `idle`、`running` 时清除标记；`unknown` 表示 Host 暂不可用，保留标记等待恢复。Host 重启后的 resync 丢弃未冻结的流式文本，避免以新 attempt 重放的增量与旧文本拼接。
 - 会话标题在首次发送时由第一条用户文本或附件名生成。生成规则在前端 `autoTitle`，只影响创建请求的 `title` 字段。
-- 工作区状态环的优先级固定为：需要处理（存在 `blocked` 会话）> 运行中（存在 `running` 会话）> 已完成（存在未读 completed Turn）> 空闲。只有存在运行中会话时执行呼吸动画。
-- 已读 Turn ID、额外工作区和活动会话只保存在浏览器 `localStorage`，按服务 origin 隔离。它们不回写服务。服务重启更换端口后这些 UI 偏好丢失，会话数据仍保留。
+- 工作区状态环的优先级固定为：需要处理（存在 `blocked` 会话）> 运行中（存在 `running` 会话）> 已完成（存在未读 completed Turn）> 空闲。只有存在运行中会话时执行呼吸动画。已归档会话不参与工作区状态环和会话数量。
+- 工作区名称取 `name`，为空时回退为目录最后一段。工作区按服务端返回的顺序展示；新工作区置顶，可拖动排序。默认工作区不可删除。
+- 工作区会话已读只在会话被实际查看（加载详情）或活动会话完成 Turn 时更新，打开工作区 flyout 不再清除整个工作区的已完成状态。首次加载且本地没有已读记录时，不把历史已完成会话预标记为已读。
+- 已读 Turn ID 和活动会话保存在浏览器 `localStorage`，按服务 origin 隔离；工作区与归档标记由服务端持久化。服务重启更换端口后浏览器 UI 偏好丢失，工作区和会话数据仍保留。
+- 活动草稿按 `workspaceId` 跟踪所属工作区；轮询发现工作区路径变化时同步草稿目录，工作区被删除时退回默认工作区草稿。
+- 删除会话调用 hibo `deleteData()` 直接终止运行并清理执行数据，不再取消并等待空闲；删除工作区会级联终止并清理其全部会话。
 
 消息路径不变量：
 
@@ -166,8 +188,9 @@ Web 数据流不变量：
 
 | 状态 | 所有者 | 位置 | 写入方 |
 | --- | --- | --- | --- |
-| 模型配置、Skills | 应用初始化 | `.hips/config.toml`、`.hips/skills/` | `profile.ts` 或用户 |
-| 会话元数据 | `session-meta.ts` | `.hips/app/session-meta/*.json` | `session-meta.ts` |
+| 模型配置、Skills（含内置 hips-workspace-tools） | 应用初始化 | `.hips/config.toml`、`.hips/skills/` | `profile.ts` 或用户 |
+| 工作区元数据、顺序 | `workspace-store.ts` | `.hips/app/workspaces.json` | `workspace-store.ts` |
+| 会话元数据（含 workspaceId、archived） | `session-meta.ts` | `.hips/app/session-meta/*.json` | `session-meta.ts` |
 | 本地服务发现、记录与单实例通道 | `service-instance.ts` | `.hips/run/service.json`、`service.lock`；OS 命名管道 / 抽象 Unix socket | `service-instance.ts` |
 | 应用日志 | `shared/log.ts` | `.hips/logs/app.log` | 服务与 HostManager |
 | hibo 子进程与当前客户端 | `host-manager.ts` | 进程内 | `host-manager.ts` |
@@ -176,7 +199,7 @@ Web 数据流不变量：
 | hibo 发现文件 | hibo Host 写入，HostManager 生命周期清理 | `.hips/run/api.json` | hibo Host；HostManager 删除残留/停止后的文件 |
 | hibo 日志 | hibo Host | `.hips/logs/agent.log` | hibo Host |
 | Web 构建产物 | Vite 构建 | `web-dist/` | `npm run build` |
-| 浏览器界面状态（活动会话、额外工作区、已读 Turn ID、阻塞重试标记、草稿、会话列表投影、SSE cursor） | `AgentController` | 浏览器内存；`hips.activeSession.v1`、`hips.extraWorkspaces.v1`、`hips.seenTurns.v1`、`hips.resumedTurns.v1` 存入 `localStorage` | `AgentController` |
+| 浏览器界面状态（活动会话、已读 Turn ID、阻塞重试标记、草稿、工作区/会话列表投影、设置弹窗、连接状态、SSE cursor） | `AgentController` | 浏览器内存；`hips.activeSession.v1`、`hips.seenTurns.v1`、`hips.resumedTurns.v1` 存入 `localStorage` | `AgentController` |
 
 ## 6. Host 生命周期
 
@@ -186,7 +209,7 @@ Web 数据流不变量：
   - 若 Host 仍存活但属于其他 home，拒绝启动并保留发现文件。
 - `HostManager` 用 `hibo` 导出的 `resolveHostBinary()` 定位二进制。启动参数为 `--home <home> --workspace <workspace>`。
 - 等待 `api.json` 出现，并验证 `/health` 与 `/v1/info` 可用。超时则终止子进程并报错。
-- 子进程 stderr 逐行写入 `logs/app.log`。
+- 子进程 stderr 逐行写入 `logs/app.log`。Host 子进程环境设置 `HIPS_HOME=<home>`，使 hibo Agent 通过 shell 调用 `hips` CLI 时操作同一个数据目录。
 - 每次成功启动生成一代 Host。`HostManager` 持有当前 `AgentClient` 和该代的 `AbortController`。
 - Host 退出或重启时，中止该代 signal。`AgentService` 的长连接事件流随之中止。客户端用现有 cursor 重连，不会持旧 token 重试。
 - 事件流由 `agent-service.ts` 直接读取 hibo Host 的 SSE 接口（`/v1/sessions/{id}/events` 或 `/v1/turns/{turnId}/events`）。它不使用 `hibo` SDK 的 `Session.events()`。原因见 [防御规则](specs/defensive-patterns.md)。
@@ -195,17 +218,19 @@ Web 数据流不变量：
 
 ## 7. 会话生命周期
 
-- 创建：`POST /v1/sessions` 写 `app/session-meta/<id>.json`。如果未给 `cwd`，使用 `.hips/workspace/`。`cwd` 必须是已存在的目录。
+- 工作区：默认工作区在首次读取时写入 `app/workspaces.json`，id 为 `default`，初始名 `默认目录`，路径 `.hips/workspace/`。创建/修改路径要求目录存在且路径唯一；默认工作区不能删除；工作区顺序即文件数组顺序。
+- 创建：`POST /v1/sessions` 写 `app/session-meta/<id>.json`，记录 `workspaceId` 与 `archived:false`。可指定 `workspaceId` 或兼容的 `cwd`；未指定时使用默认工作区。工作区修改路径时同步更新其会话的 `workingDirectory`。
+- 归档：`PATCH /v1/sessions/{id}` 修改 `archived`，只改元数据，不中断运行。
 - 会话 ID 由服务生成，格式 `s_<32 位十六进制>`。该 ID 同时是 hibo 的 sessionId。
 - 提交：`POST /v1/sessions/{id}/messages` 校验请求，把工作目录上下文写入输入文本，再调用 hibo SDK。
 - 取消与恢复：直接转发 hibo 的 `cancel`、`resume`。
 - 删除：
-  1. 读取 hibo 快照。若存在运行中 Turn 或待处理输入，调用 `cancel` 并等待空闲，最长 10 秒。
-  2. 超时则返回 `409 busy`，保留会话和元数据。
-  3. 空闲后调用 hibo `deleteData()`，清理该会话的执行数据。
-  4. `deleteData()` 成功后删除 `app/session-meta/<id>.json`。
-  5. 元数据不存在时删除仍返回 `204`，保证可重试。
-  6. 共享记忆、其他会话、工作目录文件、配置和 Skills 不删除。附件按 hibo 的 TTL 清理。
+  1. 直接调用 hibo `deleteData()` 终止运行并清理该会话的执行数据，不等待空闲。
+  2. `deleteData()` 返回 `not_found` 时忽略；成功或忽略后删除 `app/session-meta/<id>.json`。
+  3. Host 不可用等其他错误保留元数据并返回错误。
+  4. 元数据不存在时删除仍返回 `204`，保证可重试。
+  5. 共享记忆、其他会话、工作目录文件、配置和 Skills 不删除。附件按 hibo 的 TTL 清理。
+- 删除工作区：先终止并清理该工作区下全部会话（含归档），再删除工作区记录；默认工作区拒绝删除。
 
 ## 8. 本地服务生命周期
 
@@ -228,3 +253,4 @@ Web 数据流不变量：
 - hibo 不可用或网络错误映射为 `503 host_unavailable`；hibo 超时映射为 `504 timeout`。两者 `retryable` 为 `true`。
 - 本地服务拒绝启动时退出码为 1，错误写 stderr。
 - 未知字段在 HTTP 请求体、路径和查询参数校验一次；进入领域函数的值已确定类型。
+- 目录浏览 API 只返回目录项与根路径，不返回文件内容；它与其他 `/v1` 接口一样要求服务 token 且只监听回环地址。

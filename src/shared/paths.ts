@@ -17,6 +17,7 @@ export interface HipsPaths {
   readonly serviceFile: string;
   readonly serviceLockFile: string;
   readonly appDir: string;
+  readonly workspacesFile: string;
   readonly sessionMetaDir: string;
 }
 
@@ -59,6 +60,7 @@ export function hipsPaths(home: string): HipsPaths {
     serviceFile: path.join(runDir, "service.json"),
     serviceLockFile: path.join(runDir, "service.lock"),
     appDir,
+    workspacesFile: path.join(appDir, "workspaces.json"),
     sessionMetaDir: path.join(appDir, "session-meta"),
   };
 }
@@ -68,6 +70,10 @@ export function sessionMetaFile(paths: HipsPaths, id: string): string {
 }
 
 export function isValidSessionId(id: string): boolean {
+  return SESSION_ID_PATTERN.test(id);
+}
+
+export function isValidWorkspaceId(id: string): boolean {
   return SESSION_ID_PATTERN.test(id);
 }
 

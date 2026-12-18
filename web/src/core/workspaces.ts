@@ -1,11 +1,6 @@
-import type { LastTurnSummary, SessionSummary } from "../types.ts";
-import {
-  normalizePath,
-  pathKey,
-  workspaceLabel,
-} from "./format.ts";
+import type { LastTurnSummary, SessionSummary, WorkspaceMeta } from "../types.ts";
+import { normalizePath, pathKey, workspaceDisplayLabel } from "./format.ts";
 
-export const EXTRA_WORKSPACES_KEY = "hips.extraWorkspaces.v1";
 export const SEEN_TURNS_KEY = "hips.seenTurns.v1";
 export const ACTIVE_SESSION_KEY = "hips.activeSession.v1";
 export const RESUMED_TURNS_KEY = "hips.resumedTurns.v1";
@@ -24,47 +19,21 @@ export interface StorageLike {
 }
 
 export interface Workspace {
+  id: string;
   key: string;
   path: string;
+  name: string;
   label: string;
   sessions: SessionSummary[];
+  archivedSessions: SessionSummary[];
   order: number;
+  isDefault: boolean;
 }
 
 export type WorkspaceIndicatorState = "idle" | "running" | "needs_user" | "completed";
 export type SessionIndicator = "idle" | "running" | "needs_user" | "completed" | "unknown";
 
 export type SeenTurns = Record<string, string>;
-
-export function loadExtraWorkspaces(storage: StorageLike): string[] {
-  try {
-    const raw = storage.getItem(EXTRA_WORKSPACES_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const seen = new Set<string>();
-    const result: string[] = [];
-    for (const item of parsed) {
-      if (typeof item !== "string" || !item.trim()) continue;
-      const normalized = normalizePath(item);
-      const key = pathKey(normalized);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      result.push(normalized);
-    }
-    return result;
-  } catch {
-    return [];
-  }
-}
-
-export function saveExtraWorkspaces(storage: StorageLike, workspaces: string[]): void {
-  try {
-    storage.setItem(EXTRA_WORKSPACES_KEY, JSON.stringify(workspaces));
-  } catch {
-    // Storage can be unavailable in private contexts.
-  }
-}
 
 export function loadSeenTurns(storage: StorageLike): SeenTurns | null {
   try {
@@ -155,17 +124,6 @@ export function pruneResumedTurns(
   return changed ? next : markers;
 }
 
-export function baselineSeenTurns(sessions: SessionSummary[]): SeenTurns {
-  const seen: SeenTurns = {};
-  for (const item of sessions) {
-    if (item.status === "unknown") continue;
-    if (item.lastTurn?.status === "completed") {
-      seen[item.session.id] = item.lastTurn.turnId;
-    }
-  }
-  return seen;
-}
-
 export function isUnreadCompleted(item: SessionSummary, seen: SeenTurns): boolean {
   if (item.status === "running" || item.status === "blocked" || item.status === "unknown") {
     return false;
@@ -190,20 +148,6 @@ export function markSessionSeen(seen: SeenTurns, summary: SessionSummary): SeenT
   if (summary.lastTurn?.status !== "completed") return seen;
   if (seen[summary.session.id] === summary.lastTurn.turnId) return seen;
   return { ...seen, [summary.session.id]: summary.lastTurn.turnId };
-}
-
-export function markWorkspaceSeen(
-  seen: SeenTurns,
-  sessions: SessionSummary[],
-  workspacePath: string,
-): SeenTurns {
-  const key = pathKey(workspacePath);
-  let next = seen;
-  for (const item of sessions) {
-    if (pathKey(item.session.workingDirectory) !== key) continue;
-    next = markSessionSeen(next, item);
-  }
-  return next;
 }
 
 export function deriveWorkspaceIndicator(
@@ -235,54 +179,42 @@ export function sessionIndicator(item: SessionSummary, seen: SeenTurns): Session
 }
 
 export function buildWorkspaces(input: {
+  workspaces: WorkspaceMeta[];
   sessions: SessionSummary[];
-  extraWorkspaces: string[];
-  defaultWorkspace: string;
+  seenTurns: SeenTurns;
 }): Workspace[] {
-  const { sessions, extraWorkspaces, defaultWorkspace } = input;
-  const map = new Map<string, Workspace>();
-  let order = 0;
-  const register = (rawPath: string): Workspace => {
-    const normalized = normalizePath(rawPath);
-    const key = pathKey(normalized);
-    let workspace = map.get(key);
-    if (!workspace) {
-      const isDefault = Boolean(defaultWorkspace) && key === pathKey(defaultWorkspace);
-      workspace = {
-        key,
-        path: isDefault ? normalizePath(defaultWorkspace) : normalized,
-        label: workspaceLabel(rawPath, defaultWorkspace),
-        sessions: [],
-        order: order++,
-      };
-      map.set(key, workspace);
-    }
-    return workspace;
-  };
-  if (defaultWorkspace) register(defaultWorkspace);
-  for (const path of extraWorkspaces) register(path);
-  for (const item of sessions) {
-    const workspace = register(item.session.workingDirectory);
-    workspace.sessions.push(item);
+  const byId = new Map<string, Workspace>();
+  const result: Workspace[] = [];
+  for (const meta of input.workspaces) {
+    const workspace: Workspace = {
+      id: meta.id,
+      key: pathKey(meta.path),
+      path: normalizePath(meta.path),
+      name: meta.name,
+      label: workspaceDisplayLabel(meta.name, meta.path),
+      sessions: [],
+      archivedSessions: [],
+      order: result.length,
+      isDefault: meta.id === "default",
+    };
+    byId.set(meta.id, workspace);
+    result.push(workspace);
   }
-  for (const workspace of map.values()) {
-    workspace.sessions.sort((a, b) => (b.session.updatedAt ?? "").localeCompare(a.session.updatedAt ?? ""));
+  for (const item of input.sessions) {
+    const workspace = byId.get(item.session.workspaceId);
+    if (!workspace) continue;
+    if (item.session.archived) workspace.archivedSessions.push(item);
+    else workspace.sessions.push(item);
   }
-  const defaultKey = defaultWorkspace ? pathKey(defaultWorkspace) : null;
-  const withSessions: Workspace[] = [];
-  const empty: Workspace[] = [];
-  for (const workspace of map.values()) {
-    if (workspace.sessions.length > 0) withSessions.push(workspace);
-    else empty.push(workspace);
+  for (const workspace of result) {
+    workspace.sessions.sort((left, right) =>
+      (right.session.updatedAt ?? "").localeCompare(left.session.updatedAt ?? ""),
+    );
+    workspace.archivedSessions.sort((left, right) =>
+      (right.session.updatedAt ?? "").localeCompare(left.session.updatedAt ?? ""),
+    );
   }
-  const latest = (workspace: Workspace): string => workspace.sessions[0]?.session.updatedAt ?? "";
-  withSessions.sort((a, b) => latest(b).localeCompare(latest(a)) || a.order - b.order);
-  empty.sort((a, b) => {
-    if (a.key === defaultKey) return -1;
-    if (b.key === defaultKey) return 1;
-    return a.order - b.order;
-  });
-  return [...withSessions, ...empty];
+  return result;
 }
 
 export function lastTurnFromSnapshot(turns: Array<{ turn_id: string; status: string; ended_at?: string | null }> | undefined): LastTurnSummary | null {

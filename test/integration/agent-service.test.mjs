@@ -7,11 +7,12 @@ import { createLogger } from "../../dist/shared/log.js";
 import { AgentService } from "../../dist/service/agent-service.js";
 import { HostManager } from "../../dist/service/host-manager.js";
 import { SessionMetaStore } from "../../dist/service/session-meta.js";
+import { WorkspaceStore } from "../../dist/service/workspace-store.js";
 import { startMockModelServer } from "../fixtures/mock-model-server.mjs";
 import { createTempProfile } from "../fixtures/temp-profile.mjs";
 import { delay, waitFor } from "../fixtures/service-process.mjs";
 
-async function setup(t, options = {}) {
+async function setup(t) {
   const mock = await startMockModelServer();
   const profile = createTempProfile({ baseUrl: mock.baseUrl });
   const logger = createLogger(profile.paths.appLogFile);
@@ -21,13 +22,14 @@ async function setup(t, options = {}) {
     pollMs: 50,
     probeTimeoutMs: 600,
   });
-  const store = new SessionMetaStore(profile.paths, logger, profile.paths.workspaceDir);
+  const workspaceStore = new WorkspaceStore(profile.paths, logger);
+  const store = new SessionMetaStore(profile.paths, logger, workspaceStore);
   const service = new AgentService({
     paths: profile.paths,
     store,
+    workspaceStore,
     hostManager,
     logger,
-    idleTimeoutMs: options.idleTimeoutMs ?? 5_000,
   });
   t.after(() => profile.cleanup());
   t.after(() => mock.close());
@@ -39,7 +41,7 @@ async function setup(t, options = {}) {
     }
   });
   await hostManager.start();
-  return { mock, profile, logger, hostManager, store, service };
+  return { mock, profile, logger, hostManager, workspaceStore, store, service };
 }
 
 function lastUserContent(requestBody) {
@@ -127,7 +129,7 @@ test("AgentService cancels a slow turn and detects active turns", async (t) => {
   assert.equal(ended?.data?.end?.status, "canceled");
 });
 
-test("AgentService delete cancels active work, removes hibo data, and keeps metadata on failure", async (t) => {
+test("AgentService delete kills active work immediately, removes hibo data, and keeps metadata on failure", async (t) => {
   const { mock, profile, service, store, hostManager } = await setup(t);
   const session = service.createSession({ title: "待删除" });
   await service.submitMessage(session.id, {
@@ -175,26 +177,31 @@ test("AgentService delete cancels active work, removes hibo data, and keeps meta
   assert.equal(store.get(keep.id), null);
 });
 
-test("delete returns busy and keeps metadata when waiting for idle times out", async (t) => {
-  const { mock, service, store } = await setup(t, { idleTimeoutMs: 1 });
-  const session = service.createSession({ title: "删除超时" });
-  await service.submitMessage(session.id, {
-    clientId: "slow-delete-timeout",
-    text: "SLOW",
-    attachmentIds: [],
-    delivery: "steer",
-  });
-  await waitFor(async () => mock.requests.length >= 1, 5_000, 40);
-  await waitFor(async () => (await service.getSession(session.id)).status === "running", 5_000, 40);
-  await assert.rejects(
-    () => service.deleteSession(session.id),
-    (error) => error instanceof AppError && error.code === "busy",
-  );
-  assert.ok(store.require(session.id));
-  await service.cancelSession(session.id);
-  await waitIdle(service, session.id);
-  await service.deleteSession(session.id);
+test("AgentService archives sessions and cascades workspace path changes and deletion", async (t) => {
+  const { profile, service, store, workspaceStore } = await setup(t);
+  const project = path.join(profile.dir, "project");
+  const moved = path.join(profile.dir, "moved-project");
+  fs.mkdirSync(project);
+  fs.mkdirSync(moved);
+  const workspace = service.createWorkspace({ name: "项目", path: project });
+  const session = service.createSession({ title: "归档", workspaceId: workspace.id });
+  assert.equal(session.workspaceId, workspace.id);
+  const archived = service.setSessionArchived(session.id, true);
+  assert.equal(archived.archived, true);
+  assert.equal(store.require(session.id).archived, true);
+
+  const updated = service.updateWorkspace(workspace.id, { path: moved });
+  assert.equal(updated.path, moved);
+  assert.equal(store.require(session.id).workingDirectory, moved);
+
+  await service.deleteWorkspace(workspace.id);
   assert.equal(store.get(session.id), null);
+  assert.equal(workspaceStore.get(workspace.id), null);
+
+  await assert.rejects(
+    () => service.deleteWorkspace("default"),
+    (error) => error instanceof AppError && error.code === "invalid_request",
+  );
 });
 
 test("event streams end cleanly when the host generation restarts", async (t) => {
