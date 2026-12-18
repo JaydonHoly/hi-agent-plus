@@ -55,6 +55,13 @@ export function Sidebar({
   }, []);
 
   useEffect(() => {
+    if (!openKey) return;
+    const onResize = () => setOpenKey(null);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [openKey]);
+
+  useEffect(() => {
     function onPointerDown(event: PointerEvent) {
       const target = event.target;
       if (!(target instanceof Element)) return;
@@ -179,7 +186,13 @@ export function Sidebar({
         </button>
       </div>
       <div className="ws-sect">工作区</div>
-      <nav className="ws-list" aria-label="工作区">
+      <nav
+        className="ws-list"
+        aria-label="工作区"
+        onScroll={() => {
+          if (openKey) setOpenKey(null);
+        }}
+      >
         {workspaces.map((workspace) => (
           <WorkspaceRow
             key={workspace.id}

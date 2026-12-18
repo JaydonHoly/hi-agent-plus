@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from "react";
+import { useRef, useState, type DragEvent } from "react";
 import {
   deriveWorkspaceIndicator,
   sessionIndicator,
@@ -64,18 +64,25 @@ export function WorkspaceRow({
   onDragEnd: () => void;
 }) {
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const [flyoutPos, setFlyoutPos] = useState<{ top: number; left: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const indicator = deriveWorkspaceIndicator(workspace.sessions, seenTurns);
   const isCurrent = activePathKey === workspace.key;
   const stateLabel = indicator.state === "idle" ? "" : ` · ${indicator.label}`;
 
   function open() {
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) {
+      setFlyoutPos({ top: Math.max(8, rect.top - 6), left: rect.right + 10 });
+    }
     onCancelClose();
     onOpen();
   }
 
   return (
     <div
-      className={`ws-row${isOpen ? " open" : ""}${isCurrent ? " current" : ""}${dragging ? " dragging" : ""}${dragOver ? " drag-over" : ""}`}
+      ref={rootRef}
+      className={`ws-row${isOpen ? " open" : ""}${isCurrent ? " current" : ""}${workspaceMenuOpen ? " menu-open" : ""}${dragging ? " dragging" : ""}${dragOver ? " drag-over" : ""}`}
       data-ws-key={workspace.key}
       data-ws-id={workspace.id}
       onMouseEnter={open}
@@ -89,17 +96,7 @@ export function WorkspaceRow({
       onDragOver={onDragOver}
       onDrop={onDrop}
     >
-      <div className="ws-main">
-        <span
-          className="ws-grip"
-          draggable
-          title="拖动排序"
-          aria-hidden="true"
-          onDragStart={onDragStart}
-          onDragEnd={onDragEnd}
-        >
-          <Icon name="grip" size={14} />
-        </span>
+      <div className="ws-main" draggable onDragStart={onDragStart} onDragEnd={onDragEnd}>
         <button
           className="ws-item"
           type="button"
@@ -109,26 +106,20 @@ export function WorkspaceRow({
           aria-expanded={isOpen}
           data-ws-state={indicator.state}
           data-breathe={indicator.breathe ? "true" : "false"}
-          onClick={() => {
-            open();
-          }}
+          onClick={open}
           onKeyDown={(event) => {
             if (event.key === "ArrowRight") {
               event.preventDefault();
               open();
-              const target = event.currentTarget.parentElement?.querySelector<HTMLElement>(
-                ".flyout-new, .flyout-session-main",
-              );
+              const target = event.currentTarget
+                .closest(".ws-row")
+                ?.querySelector<HTMLElement>(".flyout-new, .flyout-session-main");
               target?.focus();
             }
           }}
         >
-          <span className="ws-tile">
-            <Icon name="folder" />
-          </span>
-          <span className="ws-name">{workspace.label}</span>
           <span className="ws-count">{workspace.sessions.length}</span>
-          <Icon name="chevronRight" className="ws-chevron" />
+          <span className="ws-name">{workspace.label}</span>
         </button>
         <button
           className="ws-more"
@@ -144,6 +135,9 @@ export function WorkspaceRow({
         >
           <Icon name="more" />
         </button>
+        <span className="ws-chevron" role="button" tabIndex={-1} aria-hidden="true" onClick={open}>
+          <Icon name="chevronRight" />
+        </span>
         {workspaceMenuOpen ? (
           <div className="workspace-menu" role="menu">
             <button type="button" role="menuitem" data-action="rename" onClick={onRenameWorkspace}>
@@ -164,7 +158,12 @@ export function WorkspaceRow({
           </div>
         ) : null}
       </div>
-      <div className="ws-flyout" role="group" aria-label={`${workspace.label} 会话`}>
+      <div
+        className="ws-flyout"
+        role="group"
+        aria-label={`${workspace.label} 会话`}
+        style={flyoutPos ?? undefined}
+      >
         <button
           className="flyout-new"
           type="button"

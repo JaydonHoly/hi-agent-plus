@@ -10,16 +10,6 @@ export function SidebarFooter({
 }) {
   return (
     <div className="side-foot">
-      <button
-        className="settings-entry"
-        type="button"
-        title="设置"
-        aria-label="设置"
-        onClick={onOpenSettings}
-      >
-        <Icon name="settings" />
-        <span>设置</span>
-      </button>
       {connectionStatus !== "connected" ? (
         <span
           className={`conn-status ${connectionStatus}`}
@@ -30,6 +20,16 @@ export function SidebarFooter({
           <span>{connectionStatus === "disconnected" ? "连接已断开" : "已重新连接"}</span>
         </span>
       ) : null}
+      <button
+        className="settings-entry"
+        type="button"
+        title="设置"
+        aria-label="设置"
+        onClick={onOpenSettings}
+      >
+        <Icon name="settings" />
+        <span>设置</span>
+      </button>
     </div>
   );
 }

@@ -92,7 +92,7 @@ export const ICONS = {
   },
   settings: {
     paths:
-      '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>',
+      '<path d="M2 4.5h7M11.2 4.5H14M2 8h2.2M6.2 8H14M2 11.5h8.2M12.2 11.5H14"/><circle cx="10.1" cy="4.5" r="1.2"/><circle cx="5.1" cy="8" r="1.2"/><circle cx="11.1" cy="11.5" r="1.2"/>',
   },
   archive: {
     paths:
@@ -101,10 +101,6 @@ export const ICONS = {
   unarchive: {
     paths:
       '<rect x="2" y="2.5" width="12" height="3" rx="1"/><path d="M3.2 5.5V12.4C3.2 12.9 3.6 13.3 4.1 13.3H11.9C12.4 13.3 12.8 12.9 12.8 12.4V5.5"/><path d="M8 11.2V7.5M6.4 9.1L8 7.5L9.6 9.1"/>',
-  },
-  grip: {
-    paths:
-      '<circle cx="5.5" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="5.5" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="5.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="12" r="1" fill="currentColor" stroke="none"/>',
   },
 } as const;
 

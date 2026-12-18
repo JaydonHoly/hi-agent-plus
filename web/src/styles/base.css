@@ -9,7 +9,7 @@ body {
 
 body {
   margin: 0;
-  background: var(--bg);
+  background: #eef0f3;
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: 14px;
@@ -73,7 +73,10 @@ svg.icon {
 .app {
   height: 100vh;
   display: grid;
-  grid-template-columns: 244px minmax(0, 1fr);
+  grid-template-columns: 256px minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px;
+  background: linear-gradient(135deg, #eef1f5 0%, #f2f3f6 100%);
 }
 
 .status-dot {
@@ -193,6 +196,6 @@ svg.icon {
 
 @media (max-width: 1000px) {
   .app {
-    grid-template-columns: 214px minmax(0, 1fr);
+    grid-template-columns: 232px minmax(0, 1fr);
   }
 }
