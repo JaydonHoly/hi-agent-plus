@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { AgentController, type AppState } from "./app/AgentController.ts";
 import { buildWorkspaces, type StorageLike } from "./core/workspaces.ts";
-import { pathKey, workspaceDisplayLabel } from "./core/format.ts";
+import { pathKey } from "./core/format.ts";
 import type { BootInfo } from "./types.ts";
 import { Sidebar } from "./components/Sidebar/Sidebar.tsx";
 import { Conversation } from "./components/Conversation/Conversation.tsx";
@@ -133,7 +133,6 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       setComposerText: (value: string) => controller.setComposerText(value),
       attachFiles: (files: File[]) => controller.addAttachments(files),
       removeAttachment: (localId: string) => controller.removeAttachment(localId),
-      info: (text: string) => controller.showToast(text),
       dismissToast: (id: string) => controller.removeToast(id),
       resolveDialog: (value: string | boolean | null) => controller.resolveDialog(value),
       openSettings: () => controller.openSettings(),
@@ -143,6 +142,9 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
         controller.saveModelConfig(input),
       discoverModels: (input: Parameters<AgentController["discoverModels"]>[0]) =>
         controller.discoverModels(input),
+      switchModel: (model: string) => controller.switchModel(model),
+      switchThinking: (thinking: Parameters<AgentController["switchThinking"]>[0]) =>
+        controller.switchThinking(thinking),
     };
   }, [controller]);
 
@@ -182,18 +184,8 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       : state.active.cwd;
   const title = state.active.mode === "session" ? state.activeMeta?.title ?? "" : "";
   const status = state.active.mode === "session" ? state.sessionStatus : "idle";
-  const modelName =
-    state.info?.host?.status === "running" && typeof state.info.host.model === "string"
-      ? state.info.host.model
-      : "default";
   const contextKey = `${state.active.mode}:${state.active.sessionId ?? cwd}`;
   const activePathKey = state.active.mode === "session" ? pathKey(state.activeMeta?.workingDirectory ?? cwd) : cwd ? pathKey(cwd) : null;
-  const cwdWorkspace = cwd
-    ? state.workspaces.find((workspace) => pathKey(workspace.path) === pathKey(cwd))
-    : undefined;
-  const workspaceName = cwd
-    ? workspaceDisplayLabel(cwdWorkspace?.name ?? "", cwdWorkspace?.path ?? cwd)
-    : "";
 
   return (
     <>
@@ -242,15 +234,17 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
               onStop={actions.stop}
               onAttachFiles={actions.attachFiles}
               onRemoveAttachment={actions.removeAttachment}
-              onInfo={actions.info}
+              modelConfig={state.modelConfig}
+              modelConfigured={!state.modelSetupRequired && Boolean(state.modelConfig?.model)}
+              onDiscoverModels={actions.discoverModels}
+              onSwitchModel={actions.switchModel}
+              onSwitchThinking={actions.switchThinking}
+              onOpenSettings={actions.openSettings}
               running={state.active.mode === "session" && state.sessionStatus === "running"}
               blocked={state.active.mode === "session" && state.sessionStatus === "blocked"}
               hostAvailable={state.hostAvailable}
               submitting={state.submitting}
               loadingSession={state.loadingSession}
-              workspaceName={workspaceName}
-              workspacePath={cwd}
-              modelName={modelName}
               attachments={state.attachments}
               focusSignal={state.composerFocusSignal}
             />

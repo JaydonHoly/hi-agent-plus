@@ -351,10 +351,12 @@ test("model settings update applies with host restart and keeps the saved api ke
     provider: "openai-compatible",
     baseUrl: mock.baseUrl,
     model: "mock-model-next",
+    thinking: "high",
   });
   assert.equal(updated.status, 200, JSON.stringify(updated.body));
   assert.equal(updated.body.info.host.status, "running");
   assert.equal(updated.body.modelConfig.model, "mock-model-next");
+  assert.equal(updated.body.modelConfig.thinking, "high");
   assert.equal(updated.body.modelConfig.apiKeyConfigured, true);
   assert.doesNotMatch(JSON.stringify(updated.body), /test-key|api_key/);
   assert.notEqual(readJson(profile.paths.hiboApiFile).pid, beforePid);

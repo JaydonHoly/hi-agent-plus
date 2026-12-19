@@ -1141,3 +1141,48 @@ test("model settings read, validate, reject busy changes, and apply by restartin
   assert.equal(restored.body.info.host.status, "running");
   await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
 });
+
+test("model thinking depth persists, validates, and restarts host", async () => {
+  const initial = await apiRequest(baseUrl, token, "GET", "/v1/settings/model");
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.modelConfig.thinking, "off");
+
+  const invalid = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: initial.body.modelConfig.provider,
+    baseUrl: initial.body.modelConfig.baseUrl,
+    model: initial.body.modelConfig.model,
+    thinking: "ultra",
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error.code, "invalid_request");
+
+  const enabled = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: initial.body.modelConfig.provider,
+    baseUrl: initial.body.modelConfig.baseUrl,
+    model: initial.body.modelConfig.model,
+    thinking: "high",
+  });
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
+  assert.equal(enabled.body.modelConfig.thinking, "high");
+  assert.equal(enabled.body.info.host.status, "running");
+  let config = fs.readFileSync(profile.paths.configFile, "utf8");
+  assert.match(config, /^reasoning = true$/m);
+  assert.match(config, /^thinking = "high"$/m);
+  assert.match(config, /^thinking_format = "openai"$/m);
+  const refreshed = await apiRequest(baseUrl, token, "GET", "/v1/settings/model");
+  assert.equal(refreshed.body.modelConfig.thinking, "high");
+
+  const disabled = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: initial.body.modelConfig.provider,
+    baseUrl: initial.body.modelConfig.baseUrl,
+    model: initial.body.modelConfig.model,
+    thinking: "off",
+  });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.body.modelConfig.thinking, "off");
+  assert.equal(disabled.body.info.host.status, "running");
+  config = fs.readFileSync(profile.paths.configFile, "utf8");
+  assert.doesNotMatch(config, /^reasoning = /m);
+  assert.doesNotMatch(config, /^thinking = /m);
+  assert.doesNotMatch(config, /thinking_format/);
+});

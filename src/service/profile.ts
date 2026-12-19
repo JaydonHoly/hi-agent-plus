@@ -5,13 +5,15 @@ import { writeFileAtomic } from "../shared/fs.js";
 import { hipsPaths, type HipsPaths } from "../shared/paths.js";
 import {
   MODEL_PROVIDERS,
+  THINKING_LEVELS,
   type ModelConfigView,
   type ModelProvider,
+  type ThinkingLevel,
   type UpdateModelConfigRequest,
 } from "../shared/protocol.js";
 import { writeBuiltinSkill } from "./builtin-skill.js";
 
-export { MODEL_PROVIDERS, type ModelProvider };
+export { MODEL_PROVIDERS, THINKING_LEVELS, type ModelProvider, type ThinkingLevel };
 
 export const DEFAULT_MODEL_PROVIDER: ModelProvider = "openai-compatible";
 export const DEFAULT_MODEL_BASE_URL = "https://api.deepseek.com/v1";
@@ -28,6 +30,7 @@ interface ParsedModelConfig {
   provider: ModelProvider;
   baseUrl: string;
   model: string;
+  thinking: ThinkingLevel;
   apiKey: string;
 }
 
@@ -40,6 +43,19 @@ export class ModelConfigInputError extends Error {
 
 const MODEL_SECTION_HEADER =
   /^\[\s*(?:model|"model"|'model')\s*\.\s*(?:default|"default"|'default')\s*\]\s*(?:#.*)?$/;
+const COMPAT_SECTION_HEADER = /^\[\s*model\.default\.compat\s*\]\s*(?:#.*)?$/;
+const BUDGET_SECTION_HEADER =
+  /^\[\s*model\.default\.compat\.thinking_budget_map\s*\]\s*(?:#.*)?$/;
+const EFFORT_MAP_SECTION_HEADER =
+  /^\[\s*model\.default\.compat\.reasoning_effort_map\s*\]\s*(?:#.*)?$/;
+const OPENAI_COMPAT_KEYS = [
+  "thinking_format",
+  "requires_reasoning_content",
+  "requires_non_null_assistant_content",
+  "supports_usage_in_streaming",
+  "supports_finish_reason",
+  "max_tokens_field",
+] as const;
 const SIMPLE_KEY = String.raw`(?:[A-Za-z0-9_-]+|"(?:\\.|[^"\\])*"|'[^']*')`;
 const KEY_ASSIGN = new RegExp(
   `^[ \\t]*(${SIMPLE_KEY}(?:[ \\t]*\\.[ \\t]*${SIMPLE_KEY})*)[ \\t]*=[ \\t]*`,
@@ -384,6 +400,7 @@ function findModelHeaderLine(
 function scanModelSection(content: string): {
   normalized: string;
   headerEnd: number;
+  startLine: number;
   entries: Array<{ key: ModelKey; value: string; valueStart: number; valueEnd: number }>;
 } {
   const normalized = content.replace(/\r\n/g, "\n");
@@ -430,12 +447,44 @@ function scanModelSection(content: string): {
     const end = skipTomlValue(normalized, valueStart);
     index = lineAfterOffset(lines, lineOffsets, end, index);
   }
-  return { normalized, headerEnd, entries };
+  return { normalized, headerEnd, startLine, entries };
+}
+
+function parseThinkingLevel(lines: string[], startLine: number): ThinkingLevel {
+  let reasoning: boolean | null = null;
+  let thinking: string | null = null;
+  for (let index = startLine + 1; index < lines.length; index += 1) {
+    const trimmed = lines[index]?.trim() ?? "";
+    if (trimmed.startsWith("[")) break;
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const reasoningMatch = /^reasoning\s*=\s*(true|false)\s*(?:#.*)?$/.exec(trimmed);
+    if (reasoningMatch?.[1]) {
+      reasoning = reasoningMatch[1] === "true";
+      continue;
+    }
+    const thinkingMatch = /^thinking\s*=\s*(.+)$/.exec(trimmed);
+    if (thinkingMatch?.[1]) {
+      try {
+        thinking = parseTomlStringAt(thinkingMatch[1].trim(), 0).value;
+      } catch {
+        thinking = null;
+      }
+    }
+  }
+  if (
+    reasoning === true &&
+    thinking !== null &&
+    (THINKING_LEVELS as readonly string[]).includes(thinking)
+  ) {
+    return thinking as ThinkingLevel;
+  }
+  return "off";
 }
 
 function parseModelConfig(content: string): ParsedModelConfig {
+  const scanned = scanModelSection(content);
   const values: Partial<Record<ModelKey, string>> = {};
-  for (const entry of scanModelSection(content).entries) {
+  for (const entry of scanned.entries) {
     values[entry.key] = entry.value;
   }
   const provider = values.provider;
@@ -448,10 +497,186 @@ function parseModelConfig(content: string): ParsedModelConfig {
   if (!(MODEL_PROVIDERS as readonly string[]).includes(provider)) {
     throw new Error(`config.toml 使用不支持的模型协议: ${provider}`);
   }
-  return { provider: provider as ModelProvider, baseUrl, model, apiKey };
+  return {
+    provider: provider as ModelProvider,
+    baseUrl,
+    model,
+    thinking: parseThinkingLevel(scanned.normalized.split("\n"), scanned.startLine),
+    apiKey,
+  };
 }
 
-function replaceModelSection(content: string, next: ParsedModelConfig): string {
+function inferThinkingFormat(baseUrl: string): "openai" | "deepseek" | "qwen" | "zai" {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    if (host.includes("deepseek")) return "deepseek";
+    if (host.includes("dashscope") || host.includes("aliyuncs")) return "qwen";
+    if (host.includes("bigmodel") || host.includes("zhipu")) return "zai";
+  } catch {
+    // Fall back to the generic OpenAI thinking format.
+  }
+  return "openai";
+}
+
+function findSectionBounds(
+  lines: string[],
+  headerPattern: RegExp,
+): { start: number; end: number } | null {
+  const start = lines.findIndex((line) => headerPattern.test(line.trim()));
+  if (start < 0) return null;
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (lines[index]?.trim().startsWith("[")) {
+      end = index;
+      break;
+    }
+  }
+  return { start, end };
+}
+
+function editFlatSection(
+  lines: string[],
+  headerPattern: RegExp,
+  headerLine: string,
+  updates: Record<string, string | null>,
+): string[] {
+  const bounds = findSectionBounds(lines, headerPattern);
+  if (!bounds) {
+    const entries = Object.entries(updates)
+      .filter(([, value]) => value !== null)
+      .map(([key, value]) => `${key} = ${value}`);
+    if (entries.length === 0) return lines;
+    const next = [...lines];
+    if (next.length > 0 && next.at(-1) !== "") next.push("");
+    next.push(headerLine, ...entries, "");
+    return next;
+  }
+  const { start, end } = bounds;
+  const keys = Object.keys(updates);
+  const seen = new Set<string>();
+  const out = lines.slice(0, start + 1);
+  for (let index = start + 1; index < end; index += 1) {
+    const line = lines[index] ?? "";
+    const match = /^\s*([A-Za-z0-9_-]+)\s*=/.exec(line);
+    if (match?.[1] && keys.includes(match[1])) {
+      seen.add(match[1]);
+      const value = updates[match[1]];
+      if (value !== null) out.push(`${match[1]} = ${value}`);
+      continue;
+    }
+    out.push(line);
+  }
+  const missing = Object.entries(updates)
+    .filter(([key, value]) => !seen.has(key) && value !== null)
+    .map(([key, value]) => `${key} = ${value}`);
+  if (missing.length > 0) {
+    let insertAt = out.length;
+    while (insertAt > start + 1 && out[insertAt - 1]?.trim() === "") insertAt -= 1;
+    out.splice(insertAt, 0, ...missing);
+  }
+  const hasEntry = out
+    .slice(start + 1)
+    .some((line) => line.trim() && !line.trim().startsWith("#"));
+  if (!hasEntry) out.splice(start, 1);
+  out.push(...lines.slice(end));
+  return out;
+}
+
+function removeSection(lines: string[], headerPattern: RegExp): string[] {
+  const bounds = findSectionBounds(lines, headerPattern);
+  if (!bounds) return lines;
+  return [...lines.slice(0, bounds.start), ...lines.slice(bounds.end)];
+}
+
+function parseMaxTokens(lines: string[]): number | null {
+  const bounds = findSectionBounds(lines, MODEL_SECTION_HEADER);
+  if (!bounds) return null;
+  for (let index = bounds.start + 1; index < bounds.end; index += 1) {
+    const match = /^\s*max_tokens\s*=\s*(\d+)\s*(?:#.*)?$/.exec(lines[index] ?? "");
+    if (match?.[1]) {
+      const value = Number.parseInt(match[1], 10);
+      if (Number.isFinite(value)) return value;
+    }
+  }
+  return null;
+}
+
+function applyThinkingConfig(
+  normalized: string,
+  provider: ModelProvider,
+  baseUrl: string,
+  thinking: ThinkingLevel,
+): string {
+  let lines = normalized.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const existingMaxTokens = parseMaxTokens(lines);
+  lines = editFlatSection(lines, MODEL_SECTION_HEADER, "[model.default]", {
+    reasoning: thinking === "off" ? null : "true",
+    thinking: thinking === "off" ? null : tomlString(thinking),
+  });
+  lines = removeSection(lines, BUDGET_SECTION_HEADER);
+  lines = removeSection(lines, EFFORT_MAP_SECTION_HEADER);
+  if (thinking === "off") {
+    const removals: Record<string, string | null> = { anthropic_thinking: null };
+    for (const key of OPENAI_COMPAT_KEYS) removals[key] = null;
+    lines = editFlatSection(lines, COMPAT_SECTION_HEADER, "[model.default.compat]", removals);
+  } else if (provider === "anthropic") {
+    const removals: Record<string, string | null> = { anthropic_thinking: '"budget"' };
+    for (const key of OPENAI_COMPAT_KEYS) removals[key] = null;
+    lines = editFlatSection(lines, COMPAT_SECTION_HEADER, "[model.default.compat]", removals);
+    let effectiveMaxTokens = existingMaxTokens ?? 8192;
+    if (effectiveMaxTokens <= 1024) {
+      effectiveMaxTokens = 16000;
+      lines = editFlatSection(lines, MODEL_SECTION_HEADER, "[model.default]", {
+        max_tokens: String(effectiveMaxTokens),
+      });
+    }
+    const budget = (preferred: number) => Math.min(preferred, effectiveMaxTokens - 1);
+    lines.push(
+      "",
+      "[model.default.compat.thinking_budget_map]",
+      "minimal = 1024",
+      `low = ${budget(1024)}`,
+      `medium = ${budget(2048)}`,
+      `high = ${budget(4096)}`,
+      `xhigh = ${budget(5120)}`,
+      `max = ${budget(6000)}`,
+      "",
+    );
+  } else {
+    const format = inferThinkingFormat(baseUrl);
+    const updates: Record<string, string | null> = {
+      anthropic_thinking: null,
+      thinking_format: tomlString(format),
+    };
+    for (const key of OPENAI_COMPAT_KEYS) {
+      if (key !== "thinking_format") updates[key] = null;
+    }
+    lines = editFlatSection(lines, COMPAT_SECTION_HEADER, "[model.default.compat]", updates);
+    if (format === "deepseek") {
+      lines.push(
+        "",
+        "[model.default.compat.reasoning_effort_map]",
+        'minimal = "high"',
+        'low = "high"',
+        'medium = "high"',
+        'high = "high"',
+        'xhigh = "max"',
+        'max = "max"',
+        "",
+      );
+    }
+  }
+  let result = lines.join("\n");
+  if (!result.endsWith("\n")) result += "\n";
+  return result;
+}
+
+function replaceModelSection(
+  content: string,
+  next: ParsedModelConfig,
+  updateThinking: boolean,
+): string {
   const crlf = content.includes("\r\n");
   const values: Record<ModelKey, string> = {
     provider: tomlString(next.provider),
@@ -479,6 +704,9 @@ function replaceModelSection(content: string, next: ParsedModelConfig): string {
       missing.join("\n") +
       updated.slice(scanned.headerEnd);
   }
+  if (updateThinking) {
+    updated = applyThinkingConfig(updated, next.provider, next.baseUrl, next.thinking);
+  }
   if (!updated.endsWith("\n")) updated += "\n";
   return crlf ? updated.replace(/\n/g, "\r\n") : updated;
 }
@@ -496,6 +724,7 @@ export function readModelConfig(home: string): ModelConfigView {
     provider: parsed.provider,
     baseUrl: parsed.baseUrl,
     model: parsed.model,
+    thinking: parsed.thinking,
     apiKeyConfigured: parsed.apiKey.trim().length > 0,
     configPath: paths.configFile,
   };
@@ -522,6 +751,14 @@ export function updateModelConfig(
   input: UpdateModelConfigRequest,
 ): ModelConfigView {
   const fields = validateModelFields(input);
+  if (
+    input.thinking !== undefined &&
+    !(THINKING_LEVELS as readonly string[]).includes(input.thinking)
+  ) {
+    throw new ModelConfigInputError(
+      `不支持的思考深度: ${String(input.thinking)}（可选 ${THINKING_LEVELS.join("、")}）`,
+    );
+  }
   if (input.clearApiKey && input.apiKey !== undefined && input.apiKey.trim().length > 0) {
     throw new ModelConfigInputError("apiKey 与 clearApiKey 不能同时使用");
   }
@@ -538,10 +775,20 @@ export function updateModelConfig(
     : input.apiKey !== undefined && input.apiKey.trim().length > 0
       ? input.apiKey.trim()
       : current.apiKey;
-  const nextContent = replaceModelSection(content, { ...fields, apiKey });
+  const thinking = input.thinking ?? current.thinking;
+  const endpointChanged =
+    fields.provider !== current.provider ||
+    fields.baseUrl.replace(/\/+$/, "") !== current.baseUrl.replace(/\/+$/, "");
+  const updateThinking = input.thinking !== undefined || endpointChanged;
+  const nextContent = replaceModelSection(
+    content,
+    { ...fields, apiKey, thinking },
+    updateThinking,
+  );
   writeFileAtomic(paths.configFile, nextContent);
   return {
     ...fields,
+    thinking,
     apiKeyConfigured: apiKey.length > 0,
     configPath: paths.configFile,
   };

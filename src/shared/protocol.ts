@@ -95,10 +95,22 @@ export interface EventBatch {
 export const MODEL_PROVIDERS = ["openai-compatible", "anthropic"] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
 
+export const THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
 export interface ModelConfigView {
   provider: ModelProvider;
   baseUrl: string;
   model: string;
+  thinking: ThinkingLevel;
   apiKeyConfigured: boolean;
   configPath: string;
 }
@@ -107,6 +119,7 @@ export interface UpdateModelConfigRequest {
   provider: ModelProvider;
   baseUrl: string;
   model: string;
+  thinking?: ThinkingLevel;
   apiKey?: string;
   clearApiKey?: boolean;
 }

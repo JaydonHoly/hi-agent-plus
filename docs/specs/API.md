@@ -133,13 +133,14 @@ Host 不可用时 `host` 为：
     "provider": "openai-compatible",
     "baseUrl": "https://api.openai.com/v1",
     "model": "gpt-4o-mini",
+    "thinking": "off",
     "apiKeyConfigured": true,
     "configPath": "D:\\Users\\user\\.hips\\config.toml"
   }
 }
 ```
 
-`provider` 为 `openai-compatible` 或 `anthropic`。`apiKeyConfigured` 表示是否已保存非空密钥。响应不包含 `api_key` 值。
+`provider` 为 `openai-compatible` 或 `anthropic`。`thinking` 为 `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`，缺省为 `off`。`apiKeyConfigured` 表示是否已保存非空密钥。响应不包含 `api_key` 值。
 
 #### `PUT /v1/settings/model`
 
@@ -150,16 +151,18 @@ Host 不可用时 `host` 为：
   "provider": "openai-compatible",
   "baseUrl": "https://api.openai.com/v1",
   "model": "gpt-4o-mini",
+  "thinking": "high",
   "apiKey": "可选的新密钥",
   "clearApiKey": false
 }
 ```
 
 - `provider`、`baseUrl`、`model` 必填。`baseUrl` 只接受 `http` 或 `https`，不得包含用户名、密码、查询参数或片段；`model` 不得为空。
+- `thinking` 可选，允许 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`；省略时保留当前值。开启思考深度时写入模型配置的 `reasoning`、`thinking` 与相应 `compat` 字段；`off` 时移除这些字段。
 - `apiKey` 可选。省略或空字符串表示保留已保存密钥；非空字符串覆盖已保存密钥。
 - `clearApiKey: true` 清空已保存密钥。不能与非空 `apiKey` 同时使用。
 - 保存前检查在途 Turn 或待处理输入；存在时返回 `409 busy`，不修改配置。
-- 校验通过后原子写入 `<home>/config.toml` 的 `[model.default]`，然后重启 hibo Host。
+- 校验通过后原子写入 `<home>/config.toml` 的 `[model.default]`；开启思考深度时同步更新 `[model.default.compat]` 与 `[model.default.compat.thinking_budget_map]`，然后重启 hibo Host。
 - 成功返回 `200 { "modelConfig": ModelConfigView, "info": ServiceInfo }`。
 - 配置写入后若 hibo Host 重启失败，返回 `503 host_unavailable`，错误消息说明模型配置已保存但 Host 重启失败。此时 `config.toml` 已更新，Host 可能不可用。
 - 响应不包含 `api_key` 值。

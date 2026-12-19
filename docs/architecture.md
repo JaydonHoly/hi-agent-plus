@@ -163,7 +163,7 @@ flowchart TD
   AS -->|"读取/原子更新模型配置"| PROFILE["service/profile.ts"]
   AS -->|"保存后重启 Host"| HM
   AS -->|"模型列表 / 连通性检测"| MODEL
-  PROFILE -->|"config.toml [model.default]"| CONFIG["config.toml"]
+  PROFILE -->|"config.toml [model.default] · compat"| CONFIG["config.toml"]
   API -->|"会话状态、lastTurn、工作区 · 事件帧"| WEB
   WEB -->|"localStorage：活动会话、已读 Turn ID、重试标记"| BROWSER["浏览器本地存储"]
 
@@ -191,6 +191,7 @@ Web 数据流不变量：
 - 删除会话调用 hibo `deleteData()` 直接终止运行并清理执行数据，不再取消并等待空闲；删除工作区会级联终止并清理其全部会话。
 - 设置弹窗分为“模型接入”和“系统信息”两个分类。模型接入通过 `GET/PUT /v1/settings/model` 读取和保存 `config.toml`；保存前检查在途 Turn，保存后重启 Host。`POST /v1/settings/model/discover` 获取模型列表并作为连通性指示灯数据来源；只有请求的协议与地址与已保存配置一致时才使用已保存密钥，API 不返回密钥。模型接入页按常见服务商提供预置协议与服务地址，自定义时才输入协议与地址。默认服务商与默认配置为 DeepSeek（`https://api.deepseek.com/v1`、`deepseek-chat`）。
 - 浏览器初始化时同时读取模型配置。需要配置 API Key 的预设服务商缺少密钥或模型为空时，自动弹出独立的“配置模型”弹窗（不显示设置分类栏），直接提供 DeepSeek 服务商、API Key 与模型选择，并聚焦 API Key 输入框；本地 Ollama 与自定义服务无密钥时不强制弹窗。模型配置读取失败时，设置页显示错误与重试，不自动弹出 API Key 表单。
+- 输入框模型按钮显示当前已保存的 `modelConfig.model`；点击获取最新模型列表并切换，切换复用 `PUT /v1/settings/model` 保存配置并重启 Host，存在在途或待处理会话时返回忙错误。模型菜单同时提供思考深度（`off` 到 `max`），选择后同样保存并重启 Host。未配置模型时点击按钮打开模型配置弹窗。
 
 消息路径不变量：
 

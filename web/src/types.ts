@@ -100,11 +100,13 @@ export interface MessageReceipt {
 }
 
 export type ModelProvider = "openai-compatible" | "anthropic";
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ModelConfigView {
   provider: ModelProvider;
   baseUrl: string;
   model: string;
+  thinking: ThinkingLevel;
   apiKeyConfigured: boolean;
   configPath: string;
 }
@@ -113,6 +115,7 @@ export interface UpdateModelConfigRequest {
   provider: ModelProvider;
   baseUrl: string;
   model: string;
+  thinking?: ThinkingLevel;
   apiKey?: string;
   clearApiKey?: boolean;
 }

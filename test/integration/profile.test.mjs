@@ -190,6 +190,121 @@ test("readModelConfig and updateModelConfig preserve keys and update only model 
   );
 });
 
+test("updateModelConfig writes and clears thinking depth settings by provider", (t) => {
+  const home = tempHome(t);
+  const paths = initProfile(home, {
+    provider: "openai-compatible",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    apiKey: "secret",
+  });
+  assert.equal(readModelConfig(home).thinking, "off");
+
+  const enabled = updateModelConfig(home, {
+    provider: "openai-compatible",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    thinking: "high",
+  });
+  assert.equal(enabled.thinking, "high");
+  let text = fs.readFileSync(paths.configFile, "utf8");
+  assert.match(text, /^reasoning = true$/m);
+  assert.match(text, /^thinking = "high"$/m);
+  assert.match(text, /^\[model\.default\.compat\]$/m);
+  assert.match(text, /^thinking_format = "deepseek"$/m);
+  assert.match(text, /^\[model\.default\.compat\.reasoning_effort_map\]$/m);
+  assert.match(text, /^high = "high"$/m);
+  assert.equal(readModelConfig(home).apiKeyConfigured, true);
+
+  const preserved = updateModelConfig(home, {
+    provider: "openai-compatible",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+  });
+  assert.equal(preserved.thinking, "high");
+  text = fs.readFileSync(paths.configFile, "utf8");
+  assert.match(text, /^\[model\.default\.compat\.reasoning_effort_map\]$/m);
+
+  const anthropic = updateModelConfig(home, {
+    provider: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    model: "claude-sonnet-4-5",
+    thinking: "high",
+  });
+  assert.equal(anthropic.thinking, "high");
+  text = fs.readFileSync(paths.configFile, "utf8");
+  assert.match(text, /^anthropic_thinking = "budget"$/m);
+  assert.match(text, /^\[model\.default\.compat\.thinking_budget_map\]$/m);
+  assert.doesNotMatch(text, /^thinking_format = /m);
+  assert.doesNotMatch(text, /reasoning_effort_map/);
+
+  const disabled = updateModelConfig(home, {
+    provider: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    model: "claude-sonnet-4-5",
+    thinking: "off",
+  });
+  assert.equal(disabled.thinking, "off");
+  text = fs.readFileSync(paths.configFile, "utf8");
+  assert.doesNotMatch(text, /^reasoning = /m);
+  assert.doesNotMatch(text, /^thinking = /m);
+  assert.doesNotMatch(text, /anthropic_thinking|thinking_budget_map|thinking_format/);
+
+  assert.throws(
+    () =>
+      updateModelConfig(home, {
+        provider: "anthropic",
+        baseUrl: "https://api.anthropic.com",
+        model: "claude-sonnet-4-5",
+        thinking: "ultra",
+      }),
+    (error) => error instanceof ModelConfigInputError,
+  );
+});
+
+test("thinking config preserves custom compat and adjusts Anthropic budgets to max_tokens", (t) => {
+  const home = tempHome(t);
+  const paths = initProfile(home, {
+    provider: "openai-compatible",
+    baseUrl: "https://example.com/v1",
+    model: "custom-model",
+    apiKey: "secret",
+  });
+  fs.writeFileSync(
+    paths.configFile,
+    fs
+      .readFileSync(paths.configFile, "utf8")
+      .replace(
+        /(api_key = "secret"\n)/,
+        '$1reasoning = true\nthinking = "high"\nmax_tokens = 4096\n[model.default.compat]\nthinking_format = "openai"\n',
+      ),
+  );
+
+  updateModelConfig(home, {
+    provider: "openai-compatible",
+    baseUrl: "https://example.com/v1",
+    model: "custom-model",
+    apiKey: "new-secret",
+  });
+  let text = fs.readFileSync(paths.configFile, "utf8");
+  assert.match(text, /^reasoning = true$/m);
+  assert.match(text, /^thinking = "high"$/m);
+  assert.match(text, /^thinking_format = "openai"$/m);
+
+  const anthropic = updateModelConfig(home, {
+    provider: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    model: "claude-sonnet-4-5",
+    thinking: "high",
+  });
+  assert.equal(anthropic.thinking, "high");
+  text = fs.readFileSync(paths.configFile, "utf8");
+  assert.match(text, /^max_tokens = 4096$/m);
+  assert.match(text, /^high = 4095$/m);
+  assert.match(text, /^max = 4095$/m);
+  assert.doesNotMatch(text, /^high = 4096$/m);
+});
+
 test("readModelConfig accepts TOML literal, multiline and escaped strings", (t) => {
   const home = tempHome(t);
   const paths = initProfile(home, {

@@ -1,4 +1,14 @@
-import type { ModelConfigView, ModelProvider } from "../types.ts";
+import type { ModelConfigView, ModelProvider, ThinkingLevel } from "../types.ts";
+
+export const THINKING_OPTIONS: Array<{ value: ThinkingLevel; label: string }> = [
+  { value: "off", label: "关闭" },
+  { value: "minimal", label: "极低" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "xhigh", label: "超高" },
+  { value: "max", label: "最高" },
+];
 
 export type PresetId =
   | "deepseek"

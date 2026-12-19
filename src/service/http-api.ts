@@ -9,9 +9,11 @@ import {
   MODEL_PROVIDERS,
   SERVICE_PROTOCOL,
   SERVICE_VERSION,
+  THINKING_LEVELS,
   type Delivery,
   type ErrorEnvelope,
   type ModelProvider,
+  type ThinkingLevel,
   type TurnEvent,
 } from "../shared/protocol.js";
 import type { AgentService } from "./agent-service.js";
@@ -439,7 +441,7 @@ async function handleRequest(
     }
     if (method === "PUT") {
       const body = await parseJsonObject(req);
-      rejectUnknownKeys(body, ["provider", "baseUrl", "model", "apiKey", "clearApiKey"]);
+      rejectUnknownKeys(body, ["provider", "baseUrl", "model", "thinking", "apiKey", "clearApiKey"]);
       if (
         typeof body.provider !== "string" ||
         !(MODEL_PROVIDERS as readonly string[]).includes(body.provider)
@@ -451,6 +453,15 @@ async function handleRequest(
       if (typeof body.baseUrl !== "string" || typeof body.model !== "string") {
         throw AppError.invalidRequest("baseUrl 和 model 必须是字符串");
       }
+      if (
+        body.thinking !== undefined &&
+        (typeof body.thinking !== "string" ||
+          !(THINKING_LEVELS as readonly string[]).includes(body.thinking))
+      ) {
+        throw AppError.invalidRequest(
+          "thinking 必须是 off、minimal、low、medium、high、xhigh 或 max",
+        );
+      }
       if (body.apiKey !== undefined && typeof body.apiKey !== "string") {
         throw AppError.invalidRequest("apiKey 必须是字符串");
       }
@@ -461,6 +472,7 @@ async function handleRequest(
         provider: body.provider as ModelProvider,
         baseUrl: body.baseUrl,
         model: body.model,
+        thinking: body.thinking as ThinkingLevel | undefined,
         apiKey: body.apiKey,
         clearApiKey: body.clearApiKey,
       });

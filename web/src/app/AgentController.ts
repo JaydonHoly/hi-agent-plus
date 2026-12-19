@@ -51,6 +51,7 @@ import type {
   SessionMeta,
   SessionStatus,
   SessionSummary,
+  ThinkingLevel,
   ToastItem,
   ToastKind,
   TurnEvent,
@@ -1493,6 +1494,31 @@ export class AgentController {
     } finally {
       this.modelConfigInFlight = false;
     }
+  }
+
+  async switchModel(model: string): Promise<{ ok: boolean; error?: string }> {
+    const current = this.state.modelConfig;
+    if (!current) return { ok: false, error: "模型尚未配置" };
+    if (current.model === model) return { ok: true };
+    const result = await this.saveModelConfig({
+      provider: current.provider,
+      baseUrl: current.baseUrl,
+      model,
+    });
+    if (result.ok) this.showToast(`已切换到 ${model}`, "success");
+    return result;
+  }
+
+  async switchThinking(thinking: ThinkingLevel): Promise<{ ok: boolean; error?: string }> {
+    const current = this.state.modelConfig;
+    if (!current) return { ok: false, error: "模型尚未配置" };
+    if (current.thinking === thinking) return { ok: true };
+    return this.saveModelConfig({
+      provider: current.provider,
+      baseUrl: current.baseUrl,
+      model: current.model,
+      thinking,
+    });
   }
 
   async discoverModels(
