@@ -32,6 +32,7 @@ export interface ApiServerOptions {
   logger: Logger;
   requestShutdown: () => void;
   webRoot?: string;
+  port?: number;
 }
 
 interface ApiContext extends ApiServerOptions {
@@ -798,7 +799,7 @@ export async function startApiServer(options: ApiServerOptions): Promise<ApiServ
     };
     server.once("error", onError);
     server.once("listening", onListening);
-    server.listen(0, "127.0.0.1");
+    server.listen(options.port ?? 0, "127.0.0.1");
   });
 
   const address = server.address();

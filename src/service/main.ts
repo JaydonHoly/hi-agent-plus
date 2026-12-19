@@ -3,6 +3,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createLogger } from "../shared/log.js";
 import { resolveHome } from "../shared/paths.js";
+import {
+  checkServicePort,
+  isValidServicePort,
+  readServicePort,
+  servicePortErrorMessage,
+  writeServicePort,
+} from "../shared/service-port.js";
 import { AgentService } from "./agent-service.js";
 import { HostManager } from "./host-manager.js";
 import { startApiServer, type ApiServerHandle } from "./http-api.js";
@@ -14,10 +21,12 @@ import { WorkspaceStore } from "./workspace-store.js";
 export interface RunServiceOptions {
   home?: string;
   print?: boolean;
+  port?: number;
 }
 
-function parseServiceArgs(argv: string[]): { home?: string } {
+function parseServiceArgs(argv: string[]): { home?: string; port?: number } {
   let home: string | undefined;
+  let port: number | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--home") {
@@ -25,17 +34,26 @@ function parseServiceArgs(argv: string[]): { home?: string } {
       if (!value) throw new Error("--home 需要参数");
       home = value;
       index += 1;
+    } else if (arg === "--port") {
+      const value = argv[index + 1];
+      if (!value) throw new Error("--port 需要参数");
+      port = Number(value);
+      if (!isValidServicePort(port)) throw new Error("端口必须是 1 到 65535 之间的整数");
+      index += 1;
     } else if (arg === "-h" || arg === "--help") {
-      console.log("hibo service entry: node dist/service/main.js [--home <dir>]");
+      console.log("hibo service entry: node dist/service/main.js [--home <dir>] [--port <port>]");
       process.exit(0);
     } else {
       throw new Error(`未知参数: ${arg}`);
     }
   }
-  return { home };
+  return { home, port };
 }
 
 export async function runService(options: RunServiceOptions = {}): Promise<void> {
+  if (options.port !== undefined && !isValidServicePort(options.port)) {
+    throw new Error("端口必须是 1 到 65535 之间的整数");
+  }
   const home = resolveHome(options.home);
   const createdDefaultProfile = !isProfileInitialized(home);
   const paths = ensureDefaultProfile(home);
@@ -45,7 +63,7 @@ export async function runService(options: RunServiceOptions = {}): Promise<void>
   }
   const instance = await ServiceInstance.acquire(paths, logger);
   const hostManager = new HostManager(paths, logger);
-  let api: ApiServerHandle | null = null;
+  const running: { api: ApiServerHandle | null } = { api: null };
   let hostStarted = false;
 
   let requestShutdown: (() => void) | null = null;
@@ -61,6 +79,13 @@ export async function runService(options: RunServiceOptions = {}): Promise<void>
 
   try {
     logger.info(`service starting: home=${paths.home}`);
+    const requestedPort = options.port ?? readServicePort(paths) ?? 0;
+    if (requestedPort !== 0) {
+      const check = await checkServicePort(requestedPort);
+      if (!check.ok) {
+        throw new Error(servicePortErrorMessage(requestedPort, check.code));
+      }
+    }
     await hostManager.start();
     hostStarted = true;
     const workspaceStore = new WorkspaceStore(paths, logger);
@@ -72,13 +97,24 @@ export async function runService(options: RunServiceOptions = {}): Promise<void>
       hostManager,
       logger,
     });
-    api = await startApiServer({
-      token: instance.token,
-      agentService,
-      hostManager,
-      logger,
-      requestShutdown: () => requestShutdown?.(),
-    });
+    try {
+      running.api = await startApiServer({
+        token: instance.token,
+        agentService,
+        hostManager,
+        logger,
+        requestShutdown: () => requestShutdown?.(),
+        port: requestedPort,
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (requestedPort !== 0 && code) {
+        throw new Error(servicePortErrorMessage(requestedPort, code));
+      }
+      throw error;
+    }
+    const api = running.api;
+    writeServicePort(paths, api.port);
     instance.writeDiscovery(api.port);
     logger.info(`service ready: port=${api.port}`);
     if (options.print) {
@@ -88,16 +124,16 @@ export async function runService(options: RunServiceOptions = {}): Promise<void>
     await shutdownRequested;
     logger.info("service shutdown requested");
     await api.close();
-    api = null;
+    running.api = null;
     await hostManager.stop();
     hostStarted = false;
     await instance.cleanup();
     logger.info("service stopped");
   } catch (error) {
     logger.error(`service failed: ${error instanceof Error ? error.message : String(error)}`);
-    if (api) {
+    if (running.api) {
       try {
-        await api.close();
+        await running.api.close();
       } catch {
         // Ignore close failure during cleanup.
       }
@@ -131,7 +167,7 @@ function isDirectRun(): boolean {
 if (isDirectRun()) {
   Promise.resolve()
     .then(() => parseServiceArgs(process.argv.slice(2)))
-    .then((args) => runService({ home: args.home, print: true }))
+    .then((args) => runService({ home: args.home, port: args.port, print: true }))
     .catch((error: unknown) => {
       console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = 1;

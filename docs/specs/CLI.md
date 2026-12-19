@@ -35,6 +35,7 @@ hips init [--provider <openai-compatible|anthropic>] [--base-url <url>] [--model
 
 - 在本地服务前台启动唯一 hibo Host 与 HTTP API。
 - 成功后输出服务地址和 home。服务 token 不输出。
+- 首次启动由系统分配端口并记录到 `app/service-port`；之后启动优先使用 `--port`，其次复用记录的端口。端口被占用时报错并提示关闭占用进程或使用 `--port <其他端口>`，不静默改端口。
 - `config.toml` 不存在时自动创建 DeepSeek 默认配置（`https://api.deepseek.com/v1`、`deepseek-chat`、空 `api_key`）后启动。
 - 已有存活本地服务时报错，退出码 1。
 - `Ctrl+C` 时按有序停机流程清理。
@@ -138,6 +139,7 @@ node <package>/dist/service/main.js --home <home>
 - 子进程分离运行，标准输入输出被忽略。日志写 `<home>/logs/app.log`。
 - CLI 轮询 `run/service.json`，并验证 `GET /health` 与 `GET /v1/info` 通过认证。
 - 等待上限 20 秒。超时后报错并提示查看 `logs/app.log`。
+- 记录的端口被占用时直接报错，并提示关闭占用进程或运行 `hips serve --port <其他端口>` 更换端口。
 - `config.toml` 不存在时，服务自动创建 DeepSeek 默认配置后启动。
 
 ## 4. 退出码总表

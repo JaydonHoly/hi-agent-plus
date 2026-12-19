@@ -52,7 +52,7 @@ hips serve
 hips stop
 ```
 
-`hips run` 自动拉起的后台服务同样提供 Web 页面。端口读取 `<home>/run/service.json` 的 `port`。页面 URL 只需 `http://127.0.0.1:<port>`，服务会把当前服务 token 注入页面。
+`hips run` 自动拉起的后台服务同样提供 Web 页面。首次启动端口会记录到 `<home>/app/service-port`，之后重启复用同一端口（也可用 `hips serve --port <端口>` 更换）。端口读取 `<home>/run/service.json` 的 `port`。页面 URL 只需 `http://127.0.0.1:<port>`，服务会把当前服务 token 注入页面。
 
 `hips init` 写入唯一 `config.toml`。默认模型为 DeepSeek（`https://api.deepseek.com/v1`、`deepseek-chat`）；服务在缺少配置时也会自动写入该默认配置。配置含明文 `api_key`，不要提交到版本库。模型接入可在 Web 设置页修改并自动重启 Host；修改提示词、工具权限或 `skills/` 后，执行 `hips restart` 使唯一 hibo Host 重新加载。
 
@@ -132,6 +132,7 @@ web/
 ├── run/service.json            # 本地服务发现文件
 ├── run/service.lock            # 当前实例记录（pid/token）；单实例由 OS 通道保证
 └── app/
+    ├── service-port            # 上次成功监听的本地服务端口
     ├── workspaces.json         # 工作区名称、路径与展示顺序
     └── session-meta/
         └── <session-id>.json   # 会话标题、工作目录、所属工作区、归档标记与时间戳
@@ -153,6 +154,6 @@ npm test
 
 - 只监听 `127.0.0.1`。本机单用户使用。
 - 不做模型协议适配和 hibo 源码改动；不注册自定义函数工具。Agent 工具通过内置 Skill 调用 `hips` CLI（CLI 再调用本地 HTTP API）。
-- Web 页面只面向当前本地服务，不支持远程访问或多用户协作。工作区与归档状态由服务端持久化；浏览器本地偏好（活动会话、已读 Turn ID、阻塞重试标记）按服务 origin 存在 `localStorage`；服务重启后端口变化，这些浏览器偏好不保留，工作区、会话与共享记忆仍保留。
+- Web 页面只面向当前本地服务，不支持远程访问或多用户协作。工作区与归档状态由服务端持久化；浏览器本地偏好（活动会话、已读 Turn ID、阻塞重试标记）按服务 origin 存在 `localStorage`。服务重启复用已记录端口；更换端口后这些浏览器偏好不保留，工作区、会话与共享记忆仍保留。
 - 权限固定为完全权限。模型通过设置页“模型接入”配置并写入 `config.toml`。
 - `hibo@0.1.0` 平台包只支持 win32-x64 与 linux-x64。

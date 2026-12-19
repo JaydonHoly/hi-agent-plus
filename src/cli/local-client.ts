@@ -2,6 +2,11 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { hipsPaths, samePath, type HipsPaths } from "../shared/paths.js";
+import {
+  checkServicePort,
+  readServicePort,
+  servicePortErrorMessage,
+} from "../shared/service-port.js";
 import { readSseEvents } from "../shared/sse.js";
 import type {
   CancelResponse,
@@ -38,6 +43,8 @@ export class CliError extends Error {
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+
 
 function isPidAlive(pid: number): boolean {
   try {
@@ -171,6 +178,14 @@ export async function ensureService(home: string): Promise<LocalServiceClient> {
   if (existing) return existing;
   const starting = await waitForStartingService(home);
   if (starting) return starting;
+
+  const preferredPort = readServicePort(paths);
+  if (preferredPort !== null) {
+    const check = await checkServicePort(preferredPort);
+    if (!check.ok) {
+      throw new CliError(servicePortErrorMessage(preferredPort, check.code));
+    }
+  }
 
   const serviceMain = fileURLToPath(new URL("../service/main.js", import.meta.url));
   const spawnState: { error: Error | null } = { error: null };

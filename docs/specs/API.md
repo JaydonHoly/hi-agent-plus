@@ -6,7 +6,7 @@
 
 版本：`v1`。路径前缀 `/v1`。
 
-- 服务只监听 `127.0.0.1` 的随机端口。
+- 服务只监听 `127.0.0.1`。首次启动使用系统分配的端口并记录到 `<home>/app/service-port`，之后重启复用该端口；端口被占用时报错，不静默更换。
 - 端口和 token 写入 `<home>/run/service.json`。`<home>/run/service.lock` 记录当前实例的 `pid` 与 `token`，用于实例记录和清理所有权校验。单实例准入由操作系统级命名管道（Windows）或抽象 Unix socket（Linux）保证。
 - 除 `GET /health` 和以下静态 Web 入口外，所有请求都要求 `Authorization: Bearer <token>`。
 - 不返回 CORS 头。

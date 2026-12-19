@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -14,6 +15,7 @@ import {
   forceCleanupRuntime,
   readJson,
   runCli,
+  startServiceChild,
   waitFor,
   waitForService,
 } from "../fixtures/service-process.mjs";
@@ -450,6 +452,81 @@ test("chat exits 1 when event stream reconnect attempts are exhausted", async (t
   assert.match(result.stderr, /事件流中断且重连超时/);
   assert.equal(fake.state.messages.length, 1);
   assert.ok(fake.state.sseAfters.length >= 2);
+});
+
+test("service remembers its port, reports port conflicts, and accepts --port override", async (t) => {
+  const home = tempHome(t);
+  t.after(async () => {
+    await forceCleanupRuntime(home);
+  });
+  const portFile = path.join(home, "app", "service-port");
+
+  const first = await startServiceChild(home);
+  const port = first.ready.discovery.port;
+  await first.stop();
+  assert.equal(fs.readFileSync(portFile, "utf8").trim(), String(port));
+
+  const second = await startServiceChild(home);
+  assert.equal(second.ready.discovery.port, port);
+  await second.stop();
+
+  const blocker = net.createServer();
+  await new Promise((resolve, reject) => {
+    blocker.once("error", reject);
+    blocker.listen(port, "127.0.0.1", resolve);
+  });
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        blocker.close(() => resolve());
+      }),
+  );
+
+  const conflict = await runCli(home, ["serve"], { timeoutMs: 15_000 });
+  assert.equal(conflict.code, 1);
+  assert.match(conflict.stderr, new RegExp(`端口 ${port} 已被占用`));
+  assert.match(conflict.stderr, /hips serve --port/);
+  assert.equal(fs.existsSync(path.join(home, "run", "service.json")), false);
+
+  const autoConflict = await runCli(home, ["sessions"]);
+  assert.equal(autoConflict.code, 1);
+  assert.match(autoConflict.stderr, new RegExp(`端口 ${port} 已被占用`));
+
+  const corruptHome = tempHome(t);
+  fs.mkdirSync(path.join(corruptHome, "app"), { recursive: true });
+  fs.writeFileSync(path.join(corruptHome, "app", "service-port"), "invalid\n");
+  const corrupt = await runCli(corruptHome, ["sessions"]);
+  assert.equal(corrupt.code, 1);
+  assert.match(corrupt.stderr, /端口记录文件无效/);
+
+  const reservation = net.createServer();
+  await new Promise((resolve, reject) => {
+    reservation.once("error", reject);
+    reservation.listen(0, "127.0.0.1", resolve);
+  });
+  const freePort = reservation.address().port;
+  await new Promise((resolve) => reservation.close(() => resolve()));
+
+  const child = spawn(
+    process.execPath,
+    [cliMain, "--home", home, "serve", "--port", String(freePort)],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  });
+  const ready = await waitForService(home);
+  assert.equal(ready.discovery.port, freePort);
+  assert.equal(fs.readFileSync(portFile, "utf8").trim(), String(freePort));
+  const stop = await apiRequest(
+    ready.baseUrl,
+    ready.discovery.token,
+    "POST",
+    "/v1/service/stop",
+    {},
+  );
+  assert.equal(stop.status, 202);
+  await waitFor(() => child.exitCode !== null, 10_000, 100);
 });
 
 test("serve auto-initializes DeepSeek defaults, refuses a duplicate, and stops cleanly", async (t) => {

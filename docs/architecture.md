@@ -29,6 +29,7 @@
 │   ├── service.json            # 本地服务发现文件。
 │   └── service.lock            # 本地服务当前实例记录（pid/token/startedAt）。
 └── app/
+    ├── service-port            # 上次成功监听的本地服务端口。
     ├── workspaces.json         # 工作区元数据与展示顺序。
     └── session-meta/
         └── <session-id>.json   # 应用会话元数据（标题、工作目录、工作区、归档标记）。
@@ -38,7 +39,7 @@
 
 进程边界：
 
-- 一个本地服务进程 `hips` 本地服务。它监听 `127.0.0.1` 的随机端口。
+- 一个本地服务进程 `hips` 本地服务。它监听 `127.0.0.1`，首次随机分配端口并记录到 `app/service-port`，之后重启优先复用该端口。
 - 一个 hibo Host 进程 `hibo.exe` / `hibo`。它绑定同一个 home 和默认 workspace。
 - CLI 通过本地服务的 HTTP API 工作。
 - Web 页面是本地服务托管的静态单页应用。浏览器从同一服务加载页面和构建资源，用页面注入的服务 token 调用 `/v1` HTTP/SSE API。
@@ -63,6 +64,9 @@ graph TD
   MAIN --> AS["service/agent-service.ts<br/>会话编排"]
   MAIN --> API
   MAIN --> SI["service/service-instance.ts<br/>发现文件与单实例锁"]
+  MAIN --> SP["shared/service-port.ts<br/>端口记忆与占用检查"]
+  LC --> SP
+  SP --> PORTFILE["app/service-port"]
   API --> AS
   API --> HM
   API --> STATIC["service/web-static.ts<br/>静态资源与启动注入"]
@@ -167,6 +171,12 @@ flowchart TD
   API -->|"会话状态、lastTurn、工作区 · 事件帧"| WEB
   WEB -->|"localStorage：活动会话、已读 Turn ID、重试标记"| BROWSER["浏览器本地存储"]
 
+  MAIN["service/main.ts"] -->|"读取并记录监听端口"| SPORT["shared/service-port.ts"]
+  LC["cli/local-client.ts"] -->|"拉起前检查记录端口"| SPORT
+  SPORT -->|"读写"| PORT["app/service-port"]
+  PORT -. "端口被占用或不可用：报错不换端口" .-> MAIN
+  PORT -. "端口被占用或不可用：报错" .-> LC
+
   HOST -. "启动/重启失败、退出" .-> HM
   HM -. "host_unavailable" .-> API
   AS -. "保存后 Host 重启失败：配置已写入" .-> API
@@ -186,7 +196,7 @@ Web 数据流不变量：
 - 工作区状态环的优先级固定为：需要处理（存在 `blocked` 会话）> 运行中（存在 `running` 会话）> 已完成（存在未读 completed Turn）> 空闲。只有存在运行中会话时执行呼吸动画。已归档会话不参与工作区状态环和会话数量。
 - 工作区名称取 `name`，为空时回退为目录最后一段。工作区按服务端返回的顺序展示；新工作区置顶，可拖动排序。默认工作区不可删除。
 - 工作区会话已读只在会话被实际查看（加载详情）或活动会话完成 Turn 时更新，打开工作区 flyout 不再清除整个工作区的已完成状态。首次加载且本地没有已读记录时，不把历史已完成会话预标记为已读。
-- 已读 Turn ID 和活动会话保存在浏览器 `localStorage`，按服务 origin 隔离；工作区与归档标记由服务端持久化。服务重启更换端口后浏览器 UI 偏好丢失，工作区和会话数据仍保留。
+- 已读 Turn ID 和活动会话保存在浏览器 `localStorage`，按服务 origin 隔离；工作区与归档标记由服务端持久化。服务重启复用已记录端口；只有被占用后改用新端口或清除端口记录时，浏览器 UI 偏好才会丢失。
 - 活动草稿按 `workspaceId` 跟踪所属工作区；轮询发现工作区路径变化时同步草稿目录，工作区被删除时退回默认工作区草稿。
 - 删除会话调用 hibo `deleteData()` 直接终止运行并清理执行数据，不再取消并等待空闲；删除工作区会级联终止并清理其全部会话。
 - 设置弹窗分为“模型接入”和“系统信息”两个分类。模型接入通过 `GET/PUT /v1/settings/model` 读取和保存 `config.toml`；保存前检查在途 Turn，保存后重启 Host。`POST /v1/settings/model/discover` 获取模型列表并作为连通性指示灯数据来源；只有请求的协议与地址与已保存配置一致时才使用已保存密钥，API 不返回密钥。模型接入页按常见服务商提供预置协议与服务地址，自定义时才输入协议与地址。默认服务商与默认配置为 DeepSeek（`https://api.deepseek.com/v1`、`deepseek-chat`）。
@@ -209,6 +219,7 @@ Web 数据流不变量：
 | 工作区元数据、顺序 | `workspace-store.ts` | `.hips/app/workspaces.json` | `workspace-store.ts` |
 | 会话元数据（含 workspaceId、archived） | `session-meta.ts` | `.hips/app/session-meta/*.json` | `session-meta.ts` |
 | 本地服务发现、记录与单实例通道 | `service-instance.ts` | `.hips/run/service.json`、`service.lock`；OS 命名管道 / 抽象 Unix socket | `service-instance.ts` |
+| 本地服务端口偏好 | `shared/service-port.ts` | `.hips/app/service-port` | `service/main.ts` 监听成功后写入；CLI 与 `main.ts` 读取并检查占用 |
 | 应用日志 | `shared/log.ts` | `.hips/logs/app.log` | 服务与 HostManager |
 | hibo 子进程与当前客户端 | `host-manager.ts` | 进程内 | `host-manager.ts` |
 | hibo 执行数据、共享记忆、附件、产物、任务 | hibo Host | `.hips/data/` | hibo Host；`attachment-files.ts` 只读附件内容并委托系统程序打开 |
@@ -255,7 +266,8 @@ Web 数据流不变量：
 - `service-instance.ts` 先以 home 的真实路径哈希创建操作系统级独占通道：Windows 为命名管道 `\\.\pipe\hips-service-<hash>`，Linux 为抽象 Unix socket `\0hips-service-<hash>`。第二个进程绑定同名通道得到 `EADDRINUSE`，拒绝启动。通道由内核在进程退出或崩溃时自动释放，不依赖删除文件，因此没有失效锁接管竞态。
 - 取得通道后写入 `run/service.lock`：`pid`、`token`、`startedAt`。该文件是当前实例记录，供 CLI 判断启动窗口和清理所有权；单实例准入只由 OS 通道决定。
 - 生成服务 token。token 写入 `run/service.json`、`run/service.lock` 和 Web 页面启动配置。token 不写日志。
-- 启动 HostManager，再启动 HTTP 服务（端口 0，绑定 `127.0.0.1`）。
+- `shared/service-port.ts` 读写 `app/service-port`。`service/main.ts` 优先使用 `--port`，其次使用记录的端口，首次启动用 0 让系统分配；成功后记录实际端口。记录的端口被占用时报错退出，不静默改用其他端口。
+- 启动 HostManager，再启动 HTTP 服务（绑定 `127.0.0.1`）。
 - 写入 `run/service.json`：版本、协议、pid、端口、token、home、启动时间。
 - 收到 `SIGINT` 或 `SIGTERM`，或 `POST /v1/service/stop` 的响应发出后，关闭 HTTP 服务、停止 Host、删除本实例的发现文件与锁文件。
 - `hips stop` 通过发现文件中的 PID 等待服务进程退出，并确认 `run/service.json`、`run/service.lock`、`run/api.json` 已清理。仅 `/health` 连接失败不作为停机完成证据。服务在启动窗口（已持锁、尚未写发现文件）内时，`hips stop` 等待其就绪后停止。

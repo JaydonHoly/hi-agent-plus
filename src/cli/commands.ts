@@ -51,7 +51,7 @@ export const USAGE = {
   --version      显示版本
 `,
   init: "用法: hips init [--provider <openai-compatible|anthropic>] [--base-url <url>] [--model <name>] [--api-key <key>]",
-  serve: "用法: hips serve",
+  serve: "用法: hips serve [--port <端口>]",
   run: "用法: hips run <text...> [--session <id>] [--cwd <dir>] [--delivery <steer|interrupt|next_turn>]",
   chat: "用法: hips chat [--session <id>] [--cwd <dir>]",
   sessions: "用法: hips sessions",
@@ -311,13 +311,20 @@ export async function commandInit(home: string, args: string[]): Promise<number>
 }
 
 export async function commandServe(home: string, args: string[]): Promise<number> {
-  const { flags } = parseOptions(args, []);
+  const { values, flags } = parseOptions(args, ["port"]);
   if (flags.has("help")) {
     out(`${USAGE.serve}\n`);
     return 0;
   }
+  let port: number | undefined;
+  if (values.port !== undefined) {
+    port = Number(values.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new CliError("端口必须是 1 到 65535 之间的整数");
+    }
+  }
   const { runService } = await import("../service/main.js");
-  await runService({ home, print: true });
+  await runService({ home, port, print: true });
   return 0;
 }
 

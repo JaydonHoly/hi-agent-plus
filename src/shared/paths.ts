@@ -18,6 +18,7 @@ export interface HipsPaths {
   readonly serviceLockFile: string;
   readonly appDir: string;
   readonly workspacesFile: string;
+  readonly servicePortFile: string;
   readonly sessionMetaDir: string;
 }
 
@@ -61,6 +62,7 @@ export function hipsPaths(home: string): HipsPaths {
     serviceLockFile: path.join(runDir, "service.lock"),
     appDir,
     workspacesFile: path.join(appDir, "workspaces.json"),
+    servicePortFile: path.join(appDir, "service-port"),
     sessionMetaDir: path.join(appDir, "session-meta"),
   };
 }
