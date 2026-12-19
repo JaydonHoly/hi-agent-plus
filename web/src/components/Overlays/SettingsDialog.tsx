@@ -72,6 +72,26 @@ export function SettingsDialog({
     "idle",
   );
   const [connectivityError, setConnectivityError] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  async function copyField(field: string, value: string) {
+    if (!value || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedField(null), 1600);
+    } catch {
+      // Clipboard access can be denied by browser policy.
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -90,6 +110,7 @@ export function SettingsDialog({
     setSection("model");
     setOnboarding(setupRequired);
     setNotice(null);
+    setCopiedField(null);
   }, [open]);
 
   useEffect(() => {
@@ -204,6 +225,15 @@ export function SettingsDialog({
     currentPreset === "custom"
       ? providerLabel(modelConfig?.provider ?? "openai-compatible")
       : (PROVIDER_PRESETS.find((preset) => preset.id === currentPreset)?.label ?? "自定义");
+  const compactPath = (value: string): string => {
+    if (!value) return "—";
+    const parts = value.split(/[\\/]+/).filter(Boolean);
+    return parts.length <= 2 ? value : `…${separator}${parts.slice(-2).join(separator)}`;
+  };
+  const pathRows = [
+    { field: "home", label: "数据目录", value: home },
+    { field: "config", label: "配置文件", value: configPath },
+  ];
   const showSetupNote = setupRequired && presetRequiresKey(presetId) && !apiKey.trim();
   const modelChoices = modelOptions.map((option) => option.id);
   if (model && !modelChoices.includes(model)) modelChoices.unshift(model);
@@ -593,43 +623,57 @@ export function SettingsDialog({
               </>
             ) : (
               <>
-                <div className="settings-content-body">
-                  <dl className="settings-list">
-                    <div>
-                      <dt>当前模型</dt>
-                      <dd>
-                        {running && typeof info?.host?.model === "string"
-                          ? info.host.model
-                          : "default"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Host 状态</dt>
-                      <dd>{running ? "运行中" : info?.host?.message || "不可用"}</dd>
-                    </div>
-                    <div>
-                      <dt>配置文件</dt>
-                      <dd>
-                        <code>{configPath || "—"}</code>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>数据目录</dt>
-                      <dd>
-                        <code>{home || "—"}</code>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>默认工作区</dt>
-                      <dd>
-                        <code>{info?.defaultWorkspace || "—"}</code>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>版本</dt>
-                      <dd>{info?.version ?? "—"}</dd>
-                    </div>
-                  </dl>
+                <div className="settings-content-body system-info">
+                  <div className="system-panel">
+                    <section className="system-group">
+                      <div className="system-card-title">运行</div>
+                      <dl className="system-rows">
+                        <div className="system-row">
+                          <dt>Host</dt>
+                          <dd>
+                            <span className={`host-pill${running ? " running" : " unavailable"}`}>
+                              <span className={`status-dot${running ? " completed" : ""}`} />
+                              {running ? "运行中" : "不可用"}
+                            </span>
+                            {!running && info?.host?.status === "unavailable" ? (
+                              <span className="system-host-error">{info.host.message}</span>
+                            ) : null}
+                          </dd>
+                        </div>
+                        <div className="system-row">
+                          <dt>版本</dt>
+                          <dd>{info?.version ?? "—"}</dd>
+                        </div>
+                      </dl>
+                    </section>
+
+                    <section className="system-group">
+                      <div className="system-card-title">本机数据</div>
+                      <dl className="system-rows">
+                        {pathRows.map((row) => (
+                          <div className="system-row" key={row.field}>
+                            <dt>{row.label}</dt>
+                            <dd>
+                              <code className="system-value-path">{compactPath(row.value)}</code>
+                              <button
+                                aria-label={
+                                  copiedField === row.field
+                                    ? `已复制${row.label}`
+                                    : `复制${row.label}`
+                                }
+                                className={`system-copy-btn${copiedField === row.field ? " copied" : ""}`}
+                                disabled={!row.value}
+                                onClick={() => void copyField(row.field, row.value)}
+                                type="button"
+                              >
+                                <Icon name={copiedField === row.field ? "check" : "copy"} size={14} />
+                              </button>
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </section>
+                  </div>
                 </div>
                 <footer className="settings-footer">
                   <div className="settings-footer-status" />
