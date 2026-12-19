@@ -55,7 +55,9 @@ const EMPTY_STATE: AppState = {
   transcriptVersion: 0,
   cursor: 0,
   loadingSession: false,
-  hostRestarting: false,
+  loadingOlder: false,
+  historyError: false,
+  hasMoreHistory: false,
   submitting: false,
   attachments: [],
   composerText: "",
@@ -64,6 +66,10 @@ const EMPTY_STATE: AppState = {
   dialog: null,
   addWorkspaceOpen: false,
   settingsOpen: false,
+  modelConfig: null,
+  modelConfigLoading: false,
+  modelConfigError: null,
+  modelSetupRequired: false,
 };
 
 function noopSubscribe(): () => void {
@@ -117,10 +123,11 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       renameWorkspace: (id: string) => void controller.renameWorkspace(id),
       deleteWorkspace: (id: string) => void controller.deleteWorkspace(id),
       reorderWorkspaces: (ids: string[]) => void controller.reorderWorkspaces(ids),
-      restartHost: () => void controller.restartHost(),
       resume: () => void controller.resumeBlocked(),
       cancel: () => void controller.stopActive(),
-      quickPrompt: (text: string) => controller.quickPrompt(text),
+      loadAttachment: (artifact: string) => controller.loadAttachment(artifact),
+      openAttachment: (artifact: string) => void controller.openAttachment(artifact),
+      loadOlderHistory: () => void controller.loadOlderHistory(),
       send: () => void controller.submitMessage(),
       stop: () => void controller.stopActive(),
       setComposerText: (value: string) => controller.setComposerText(value),
@@ -131,6 +138,11 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       resolveDialog: (value: string | boolean | null) => controller.resolveDialog(value),
       openSettings: () => controller.openSettings(),
       closeSettings: () => controller.closeSettings(),
+      loadModelConfig: () => controller.loadModelConfig(),
+      saveModelConfig: (input: Parameters<AgentController["saveModelConfig"]>[0]) =>
+        controller.saveModelConfig(input),
+      discoverModels: (input: Parameters<AgentController["discoverModels"]>[0]) =>
+        controller.discoverModels(input),
     };
   }, [controller]);
 
@@ -168,7 +180,7 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
     state.active.mode === "session"
       ? state.activeMeta?.workingDirectory ?? state.active.cwd
       : state.active.cwd;
-  const title = state.active.mode === "session" ? state.activeMeta?.title ?? "新会话" : "新会话";
+  const title = state.active.mode === "session" ? state.activeMeta?.title ?? "" : "";
   const status = state.active.mode === "session" ? state.sessionStatus : "idle";
   const modelName =
     state.info?.host?.status === "running" && typeof state.info.host.model === "string"
@@ -208,21 +220,21 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
           <Conversation
             contextKey={contextKey}
             title={title}
-            cwd={cwd}
             status={status}
             transcript={state.transcript}
             transcriptVersion={state.transcriptVersion}
             loading={state.loadingSession}
+            loadingOlder={state.loadingOlder}
+            historyError={state.historyError}
+            hasMoreHistory={state.hasMoreHistory}
             blockedInfo={state.blockedInfo}
-            hostAvailable={state.hostAvailable}
-            hostMessage={state.hostMessage}
-            restartingHost={state.hostRestarting}
-            onRestartHost={actions.restartHost}
             onCancel={actions.cancel}
             onResume={actions.resume}
-            onQuickPrompt={actions.quickPrompt}
+            onLoadOlder={actions.loadOlderHistory}
+            onOpenAttachment={actions.openAttachment}
+            loadAttachment={actions.loadAttachment}
           />
-          <div className="composer-wrap">
+          <div className="shrink-0 px-4 pb-4">
             <Composer
               value={state.composerText}
               onChange={actions.setComposerText}
@@ -257,6 +269,13 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       <SettingsDialog
         open={state.settingsOpen}
         info={state.info}
+        modelConfig={state.modelConfig}
+        modelConfigLoading={state.modelConfigLoading}
+        modelConfigError={state.modelConfigError}
+        setupRequired={state.modelSetupRequired}
+        onLoadModelConfig={actions.loadModelConfig}
+        onSaveModelConfig={actions.saveModelConfig}
+        onDiscoverModels={actions.discoverModels}
         onClose={actions.closeSettings}
       />
     </>

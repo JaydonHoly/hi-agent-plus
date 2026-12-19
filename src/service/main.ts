@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createLogger } from "../shared/log.js";
-import { hipsPaths, resolveHome } from "../shared/paths.js";
+import { resolveHome } from "../shared/paths.js";
 import { AgentService } from "./agent-service.js";
 import { HostManager } from "./host-manager.js";
 import { startApiServer, type ApiServerHandle } from "./http-api.js";
-import { ensureLayout, isProfileInitialized } from "./profile.js";
+import { ensureDefaultProfile, isProfileInitialized } from "./profile.js";
 import { ServiceInstance } from "./service-instance.js";
 import { SessionMetaStore } from "./session-meta.js";
 import { WorkspaceStore } from "./workspace-store.js";
@@ -37,11 +37,12 @@ function parseServiceArgs(argv: string[]): { home?: string } {
 
 export async function runService(options: RunServiceOptions = {}): Promise<void> {
   const home = resolveHome(options.home);
-  if (!isProfileInitialized(home)) {
-    throw new Error(`尚未初始化: 未找到 ${hipsPaths(home).configFile}。先运行 hips init`);
-  }
-  const paths = ensureLayout(home);
+  const createdDefaultProfile = !isProfileInitialized(home);
+  const paths = ensureDefaultProfile(home);
   const logger = createLogger(paths.appLogFile);
+  if (createdDefaultProfile) {
+    logger.info("profile missing: created default DeepSeek model config");
+  }
   const instance = await ServiceInstance.acquire(paths, logger);
   const hostManager = new HostManager(paths, logger);
   let api: ApiServerHandle | null = null;

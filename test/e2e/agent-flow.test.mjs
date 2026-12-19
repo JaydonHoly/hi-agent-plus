@@ -312,3 +312,57 @@ test("workspace and session tools work end to end with foreground --home and arc
   assert.equal(workspaces.body.workspaces.some((item) => item.id === workspaceId), false);
   assert.equal(workspaces.body.workspaces.some((item) => item.id === "default"), true);
 });
+
+test("model settings update applies with host restart and keeps the saved api key", async (t) => {
+  const mock = await startMockModelServer();
+  const profile = createTempProfile({ baseUrl: mock.baseUrl });
+  const home = profile.home;
+  t.after(async () => {
+    await forceCleanupRuntime(home);
+    await mock.close();
+    try {
+      profile.cleanup();
+    } catch {
+      // Best effort cleanup.
+    }
+  });
+  const service = await startServiceChild(home);
+  t.after(async () => {
+    try {
+      await service.stop();
+    } catch {
+      // Already stopped.
+    }
+  });
+  const baseUrl = service.ready.baseUrl;
+  const token = service.ready.discovery.token;
+  const api = (method, route, body) =>
+    apiRequest(baseUrl, token, method, route, body);
+
+  const initial = await api("GET", "/v1/settings/model");
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.modelConfig.provider, "openai-compatible");
+  assert.equal(initial.body.modelConfig.model, "mock-model");
+  assert.equal(initial.body.modelConfig.apiKeyConfigured, true);
+  assert.doesNotMatch(JSON.stringify(initial.body), /test-key|api_key/);
+
+  const beforePid = readJson(profile.paths.hiboApiFile).pid;
+  const updated = await api("PUT", "/v1/settings/model", {
+    provider: "openai-compatible",
+    baseUrl: mock.baseUrl,
+    model: "mock-model-next",
+  });
+  assert.equal(updated.status, 200, JSON.stringify(updated.body));
+  assert.equal(updated.body.info.host.status, "running");
+  assert.equal(updated.body.modelConfig.model, "mock-model-next");
+  assert.equal(updated.body.modelConfig.apiKeyConfigured, true);
+  assert.doesNotMatch(JSON.stringify(updated.body), /test-key|api_key/);
+  assert.notEqual(readJson(profile.paths.hiboApiFile).pid, beforePid);
+  const config = fs.readFileSync(profile.paths.configFile, "utf8");
+  assert.match(config, /^model = "mock-model-next"$/m);
+  assert.match(config, /^api_key = "test-key"$/m);
+
+  const run = await runCli(home, ["run", "你好"], { cwd: profile.paths.workspaceDir });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.stdout, "回显：你好\n");
+});

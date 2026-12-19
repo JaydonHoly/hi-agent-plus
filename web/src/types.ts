@@ -82,6 +82,7 @@ export interface TurnEvent {
 export interface EventBatch {
   nextCursor?: string;
   events?: TurnEvent[];
+  hasMore?: boolean;
 }
 
 export interface AttachmentRecord {
@@ -98,6 +99,34 @@ export interface MessageReceipt {
   accepted_at: string;
 }
 
+export type ModelProvider = "openai-compatible" | "anthropic";
+
+export interface ModelConfigView {
+  provider: ModelProvider;
+  baseUrl: string;
+  model: string;
+  apiKeyConfigured: boolean;
+  configPath: string;
+}
+
+export interface UpdateModelConfigRequest {
+  provider: ModelProvider;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export interface ModelOption {
+  id: string;
+}
+
+export interface DiscoverModelsRequest {
+  provider: ModelProvider;
+  baseUrl: string;
+  apiKey?: string;
+}
+
 export interface HostInfo {
   status: string;
   model?: string;
@@ -111,6 +140,11 @@ export interface ServiceInfo {
   home: string;
   defaultWorkspace: string;
   host: HostInfo;
+}
+
+export interface UpdateModelConfigResponse {
+  modelConfig: ModelConfigView;
+  info: ServiceInfo;
 }
 
 export interface ApiErrorEnvelope {

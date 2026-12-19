@@ -24,7 +24,6 @@ import type {
   WorkspaceEnvelope,
   WorkspaceListEnvelope,
 } from "../shared/protocol.js";
-import { isProfileInitialized } from "../service/profile.js";
 
 export class CliError extends Error {
   constructor(
@@ -170,9 +169,6 @@ export async function ensureService(home: string): Promise<LocalServiceClient> {
   const paths = hipsPaths(home);
   const existing = await findRunningService(home);
   if (existing) return existing;
-  if (!isProfileInitialized(home)) {
-    throw new CliError(`尚未初始化: 未找到 ${paths.configFile}。先运行 hips init`);
-  }
   const starting = await waitForStartingService(home);
   if (starting) return starting;
 

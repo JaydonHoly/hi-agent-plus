@@ -1,38 +1,8 @@
-import type { SessionStatus } from "../../types.ts";
-import { Icon } from "../Icons.tsx";
-
-const STATUS_LABELS: Record<SessionStatus, string> = {
-  idle: "空闲",
-  running: "运行中",
-  blocked: "已阻塞",
-  unknown: "Host 不可用",
-};
-
-export function ChatHeader({
-  title,
-  cwd,
-  status,
-}: {
-  title: string;
-  cwd: string;
-  status: SessionStatus;
-}) {
+export function ChatHeader({ title }: { title: string }) {
+  if (!title) return null;
   return (
-    <header className="chat-head">
-      <div className="chat-head-left">
-        <h1 title={title}>{title}</h1>
-        <span
-          className={`status-dot ${status}`}
-          title={STATUS_LABELS[status]}
-          aria-label={`会话状态：${STATUS_LABELS[status]}`}
-        />
-        {cwd ? (
-          <span className="cwd" title={cwd}>
-            <Icon name="folder" />
-            <code>{cwd}</code>
-          </span>
-        ) : null}
-      </div>
+    <header className="flex h-14 shrink-0 items-center px-6">
+      <h1 className="truncate text-[15px] font-medium tracking-tight text-foreground">{title}</h1>
     </header>
   );
 }

@@ -1,11 +1,12 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import type { BootInfo } from "./types.ts";
+import "streamdown/styles.css";
+import "./styles/tailwind.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/sidebar.css";
 import "./styles/conversation.css";
-import "./styles/composer.css";
 import "./styles/overlays.css";
 
 declare global {

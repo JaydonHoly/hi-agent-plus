@@ -54,7 +54,7 @@ hips stop
 
 `hips run` 自动拉起的后台服务同样提供 Web 页面。端口读取 `<home>/run/service.json` 的 `port`。页面 URL 只需 `http://127.0.0.1:<port>`，服务会把当前服务 token 注入页面。
 
-`hips init` 写入唯一 `config.toml`。配置含明文 `api_key`，不要提交到版本库。修改模型、提示词、工具权限或 `skills/` 后，执行 `hips restart` 使唯一 hibo Host 重新加载。
+`hips init` 写入唯一 `config.toml`。默认模型为 DeepSeek（`https://api.deepseek.com/v1`、`deepseek-chat`）；服务在缺少配置时也会自动写入该默认配置。配置含明文 `api_key`，不要提交到版本库。模型接入可在 Web 设置页修改并自动重启 Host；修改提示词、工具权限或 `skills/` 后，执行 `hips restart` 使唯一 hibo Host 重新加载。
 
 ## Web 页面
 
@@ -66,8 +66,9 @@ hips stop
 - 对话区按 hibo 事件投影用户消息、流式回复、工具调用/结果、阻塞、取消与失败。SSE 断线后用 cursor 重连并重建投影。
 - 输入框支持附件、Enter 发送、Shift+Enter 换行。单按钮在发送与停止之间切换；运行中且有输入时按钮变为发送以插话。
 - 阻塞时显示重试与取消横幅。重试成功后回到运行态，直到 Turn 结束前不会被轮询中残留的 `blocked` 状态覆盖；页面刷新后仍保持运行态。Host 不可用时显示重启横幅。
-- 底部左侧是设置入口（只读设置弹窗：模型、配置路径、数据目录等），右侧连接状态默认隐藏，只在断开连接或重新连接后显示提示。
-- 输入框的权限、工作区、模型按钮显示当前值，点击给出说明。修改模型仍通过 `config.toml` 与 `hips restart`。
+- 默认模型服务为 DeepSeek。启动时如果没有可用的模型 API Key，会自动弹出独立的“配置模型”弹窗，直接展示服务商、API Key 与模型选择，并聚焦 API Key 输入框。
+- 底部左侧是设置入口。设置弹窗包含“模型接入”和“系统信息”：模型接入提供 DeepSeek、OpenAI、Anthropic、Kimi、SiliconFlow、OpenRouter、Ollama 和自定义服务商；选择服务商后只需填写 API Key，页面自动获取模型列表供选择，并用状态灯显示连通性；保存后写入 `config.toml` 并自动重启 Host，存在运行中会话时拒绝保存。连接状态悬浮在设置按钮右侧表面，默认隐藏，只在断开连接或重新连接后显示提示。
+- 输入框的权限、工作区、模型按钮显示当前值，点击给出说明。
 - 本地服务同时提供工作区与会话管理 HTTP API，并为 hibo Agent 安装内置 Skill（`skills/hips-workspace-tools`），通过 `hips workspace` / `hips session` CLI 工具管理工作区、路径、会话归档、重命名和删除。
 
 前端源码结构：
@@ -153,5 +154,5 @@ npm test
 - 只监听 `127.0.0.1`。本机单用户使用。
 - 不做模型协议适配和 hibo 源码改动；不注册自定义函数工具。Agent 工具通过内置 Skill 调用 `hips` CLI（CLI 再调用本地 HTTP API）。
 - Web 页面只面向当前本地服务，不支持远程访问或多用户协作。工作区与归档状态由服务端持久化；浏览器本地偏好（活动会话、已读 Turn ID、阻塞重试标记）按服务 origin 存在 `localStorage`；服务重启后端口变化，这些浏览器偏好不保留，工作区、会话与共享记忆仍保留。
-- Web 不提供权限、模型的下拉选择器。权限固定为完全权限；模型由 `config.toml` 决定。
+- 权限固定为完全权限。模型通过设置页“模型接入”配置并写入 `config.toml`。
 - `hibo@0.1.0` 平台包只支持 win32-x64 与 linux-x64。

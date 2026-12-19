@@ -7,6 +7,7 @@ import {
   getTurnBlockedInfo,
   markBlockedTurnRunning,
   type Transcript,
+  type TranscriptEntry,
 } from "../core/transcript.ts";
 import {
   autoTitle,
@@ -14,6 +15,7 @@ import {
   pathKey,
   workspaceDisplayLabel,
 } from "../core/format.ts";
+import { needsModelSetup } from "../core/model-presets.ts";
 import {
   lastTurnFromSnapshot,
   loadActiveSession,
@@ -39,7 +41,10 @@ import type {
   DialogState,
   DirectoryListing,
   EventBatch,
+  DiscoverModelsRequest,
   LastTurnSummary,
+  ModelConfigView,
+  ModelOption,
   PromptDialogState,
   ServiceInfo,
   SessionDetail,
@@ -49,6 +54,7 @@ import type {
   ToastItem,
   ToastKind,
   TurnEvent,
+  UpdateModelConfigRequest,
   WorkspaceMeta,
 } from "../types.ts";
 
@@ -77,7 +83,9 @@ export interface AppState {
   transcriptVersion: number;
   cursor: number;
   loadingSession: boolean;
-  hostRestarting: boolean;
+  loadingOlder: boolean;
+  historyError: boolean;
+  hasMoreHistory: boolean;
   submitting: boolean;
   attachments: AttachmentDraft[];
   composerText: string;
@@ -86,10 +94,30 @@ export interface AppState {
   dialog: DialogState | null;
   addWorkspaceOpen: boolean;
   settingsOpen: boolean;
+  modelConfig: ModelConfigView | null;
+  modelConfigLoading: boolean;
+  modelConfigError: string | null;
+  modelSetupRequired: boolean;
 }
+
+const HISTORY_PAGE_SIZE = 60;
 
 type PromptOptions = Omit<PromptDialogState, "kind" | "id">;
 type ConfirmOptions = Omit<ConfirmDialogState, "kind" | "id">;
+
+function firstEventCursor(events: TurnEvent[]): number | null {
+  let first: number | null = null;
+  for (const event of events) {
+    const cursor = Number(event.cursor);
+    if (!Number.isFinite(cursor)) continue;
+    if (first === null || cursor < first) first = cursor;
+  }
+  return first;
+}
+
+function entryKey(entry: TranscriptEntry): string {
+  return entry.kind === "user" ? `u:${entry.messageId}` : `t:${entry.turnId}`;
+}
 
 function isHostFailure(error: unknown): error is ApiError {
   return (
@@ -154,10 +182,14 @@ export class AgentController {
   private connectionTimer: ReturnType<typeof setTimeout> | null = null;
   private dialogResolver: ((value: string | boolean | null) => void) | null = null;
   private pendingIdentity: { key: string; clientId: string } | null = null;
+  private oldestCursor = 0;
+  private autoResumeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private autoResumeAttempts = new Map<string, number>();
   private resumedTurns: ResumedTurnMarkers = {};
   private contextEpoch = 0;
   private refreshInFlight = false;
   private infoInFlight = false;
+  private modelConfigInFlight = false;
   private initializing = false;
   private disposed = false;
   private visibilityHandler = (): void => {
@@ -191,7 +223,9 @@ export class AgentController {
       transcriptVersion: 0,
       cursor: 0,
       loadingSession: false,
-      hostRestarting: false,
+      loadingOlder: false,
+      historyError: false,
+      hasMoreHistory: false,
       submitting: false,
       attachments: [],
       composerText: "",
@@ -200,6 +234,10 @@ export class AgentController {
       dialog: null,
       addWorkspaceOpen: false,
       settingsOpen: false,
+      modelConfig: null,
+      modelConfigLoading: false,
+      modelConfigError: null,
+      modelSetupRequired: false,
     };
   }
 
@@ -384,6 +422,9 @@ export class AgentController {
       transcriptVersion: this.state.transcriptVersion + 1,
       cursor: 0,
       loadingSession: false,
+      loadingOlder: false,
+      historyError: false,
+      hasMoreHistory: false,
       submitting: false,
       attachments: [],
       composerText: "",
@@ -394,15 +435,6 @@ export class AgentController {
 
   setComposerText(text: string): void {
     this.set({ composerText: text });
-  }
-
-  requestComposerFocus(): void {
-    this.set({ composerFocusSignal: this.state.composerFocusSignal + 1 });
-  }
-
-  quickPrompt(text: string): void {
-    this.setComposerText(text);
-    this.requestComposerFocus();
   }
 
   private stopStream(): void {
@@ -491,15 +523,10 @@ export class AgentController {
       }
     }
     applyTranscriptEvent(this.state.transcript, event);
-    if (
-      event.type === "turn.started" ||
-      event.type === "turn.blocked" ||
-      event.type === "turn.ended"
-    ) {
-      this.clearResumedMarker(sessionId);
-    }
     const isActive = this.state.active.mode === "session" && this.state.active.sessionId === sessionId;
     if (event.type === "turn.started") {
+      this.clearAutoResume(sessionId);
+      this.clearResumedMarker(sessionId);
       if (isActive) {
         patch.sessionStatus = "running";
         patch.blockedInfo = null;
@@ -507,19 +534,42 @@ export class AgentController {
       const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, { status: "running" });
       patch.sessions = merged.sessions;
     } else if (event.type === "turn.blocked") {
+      this.clearResumedMarker(sessionId);
       const data = event.data ?? {};
       const blocked: BlockedInfo = {
         code: typeof data.code === "string" ? data.code : "blocked",
         message: typeof data.message === "string" ? data.message : "",
         retryable: data.retryable !== false,
       };
-      if (isActive) {
-        patch.sessionStatus = "blocked";
-        patch.blockedInfo = blocked;
+      const blockedTurnId =
+        typeof data.turn_id === "string" ? data.turn_id : event.turn_id ?? null;
+      if (blocked.retryable) {
+        if (isActive) {
+          markBlockedTurnRunning(this.state.transcript, blockedTurnId);
+          patch.sessionStatus = "running";
+          patch.blockedInfo = null;
+          patch.sessions = mergeSummaryFromEvent(this.state.sessions, sessionId, {
+            status: "running",
+          }).sessions;
+          this.setResumedMarker(sessionId, {
+            turnId: blockedTurnId,
+            cursor: typeof patch.cursor === "number" ? patch.cursor : this.state.cursor,
+          });
+          this.scheduleAutoResume(sessionId);
+        }
+      } else {
+        if (isActive) {
+          patch.sessionStatus = "blocked";
+          patch.blockedInfo = blocked;
+        }
+        const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, {
+          status: "blocked",
+        });
+        patch.sessions = merged.sessions;
       }
-      const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, { status: "blocked" });
-      patch.sessions = merged.sessions;
     } else if (event.type === "turn.ended") {
+      this.clearAutoResume(sessionId);
+      this.clearResumedMarker(sessionId);
       const data = event.data ?? {};
       const end = data.end && typeof data.end === "object" ? (data.end as Record<string, unknown>) : {};
       const status =
@@ -561,6 +611,7 @@ export class AgentController {
     const epoch = this.contextEpoch;
     this.stopStream();
     this.pendingIdentity = null;
+    this.oldestCursor = 0;
     saveActiveSession(this.storage, id);
     this.set({
       active: {
@@ -577,6 +628,9 @@ export class AgentController {
       transcriptVersion: this.state.transcriptVersion + 1,
       cursor: 0,
       loadingSession: true,
+      loadingOlder: false,
+      historyError: false,
+      hasMoreHistory: false,
       submitting: false,
       attachments: [],
       composerText: "",
@@ -584,14 +638,17 @@ export class AgentController {
     try {
       const [detail, batch] = await Promise.all([
         this.api.getSession(id),
-        this.api.getEvents(id, { after: 0 }),
+        this.api.getEventsPage(id, { limit: HISTORY_PAGE_SIZE }),
       ]);
       if (this.disposed || epoch !== this.contextEpoch) return;
       const transcript = createTranscript();
       for (const event of batch.events ?? []) applyTranscriptEvent(transcript, event);
       const cursor = maxCursor(0, batch);
+      const firstCursor = firstEventCursor(batch.events ?? []);
+      this.oldestCursor = firstCursor ?? 0;
       let status = detail.status;
       let blockedInfo = status === "blocked" ? getTurnBlockedInfo(transcript) : null;
+      let shouldAutoResume = false;
       const marker = this.resumedTurns[id];
       if (marker) {
         if (this.markerInvalidatedByEvents(id, batch.events ?? [])) {
@@ -600,9 +657,20 @@ export class AgentController {
           markBlockedTurnRunning(transcript, marker.turnId);
           status = "running";
           blockedInfo = null;
+          shouldAutoResume = true;
         } else if (status !== "unknown") {
           this.clearResumedMarker(id);
         }
+      } else if (status === "blocked" && blockedInfo?.retryable !== false) {
+        const blockedTurn = getLastBlockedTurn(transcript);
+        markBlockedTurnRunning(transcript, blockedTurn?.turnId ?? null);
+        this.setResumedMarker(id, {
+          turnId: blockedTurn?.turnId ?? null,
+          cursor,
+        });
+        status = "running";
+        blockedInfo = null;
+        shouldAutoResume = true;
       }
       let sessions = mergeSummaryFromDetail(this.state.sessions, detail);
       if (status !== detail.status) {
@@ -637,6 +705,9 @@ export class AgentController {
         sessions,
         seenTurns,
         loadingSession: false,
+        loadingOlder: false,
+        historyError: false,
+        hasMoreHistory: Boolean(batch.hasMore),
         hostAvailable: hostUnavailable ? false : this.state.hostAvailable,
         hostMessage:
           hostUnavailable && !this.state.hostMessage
@@ -645,6 +716,7 @@ export class AgentController {
         connectionStatus: hostUnavailable ? "disconnected" : this.state.connectionStatus,
       });
       this.ensureStream(id, epoch);
+      if (shouldAutoResume) this.scheduleAutoResume(id);
     } catch (error) {
       if (this.disposed || epoch !== this.contextEpoch) return;
       if (isHostFailure(error)) {
@@ -653,6 +725,104 @@ export class AgentController {
         this.ensureStream(id, epoch);
       } else {
         this.set({ loadingSession: false });
+        this.showToast(errorText(error), "error");
+      }
+    }
+  }
+
+  private clearAutoResume(sessionId: string): void {
+    const timer = this.autoResumeTimers.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.autoResumeTimers.delete(sessionId);
+    }
+    this.autoResumeAttempts.delete(sessionId);
+  }
+
+  private scheduleAutoResume(sessionId: string): void {
+    if (this.disposed || this.autoResumeTimers.has(sessionId)) return;
+    const attempts = (this.autoResumeAttempts.get(sessionId) ?? 0) + 1;
+    this.autoResumeAttempts.set(sessionId, attempts);
+    const delay = Math.min(500 * 2 ** Math.min(attempts - 1, 5), 15_000);
+    const timer = setTimeout(() => {
+      this.autoResumeTimers.delete(sessionId);
+      void this.autoResume(sessionId);
+    }, delay);
+    this.autoResumeTimers.set(sessionId, timer);
+  }
+
+  private async autoResume(sessionId: string): Promise<void> {
+    if (this.disposed) return;
+    try {
+      const result = await this.api.resumeSession(sessionId);
+      if (this.disposed) return;
+      if (result?.accepted === false) {
+        void this.refreshSessions();
+        return;
+      }
+    } catch (error) {
+      if (this.disposed) return;
+      if (isHostFailure(error)) this.markHostUnavailable(error.message);
+      this.scheduleAutoResume(sessionId);
+      return;
+    }
+    const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, { status: "running" });
+    this.set({ sessions: merged.sessions });
+    if (this.state.active.mode === "session" && this.state.active.sessionId === sessionId) {
+      this.ensureStream(sessionId, this.contextEpoch);
+    }
+  }
+
+  async loadOlderHistory(): Promise<void> {
+    if (
+      this.state.loadingSession ||
+      this.state.loadingOlder ||
+      !this.state.hasMoreHistory ||
+      this.state.active.mode !== "session"
+    ) {
+      return;
+    }
+    const sessionId = this.state.active.sessionId;
+    if (!sessionId) return;
+    if (this.oldestCursor <= 1) {
+      this.set({ hasMoreHistory: false });
+      return;
+    }
+    const epoch = this.contextEpoch;
+    const before = this.oldestCursor;
+    this.set({ loadingOlder: true, historyError: false });
+    try {
+      const page = await this.api.getEventsPage(sessionId, {
+        before,
+        limit: HISTORY_PAGE_SIZE,
+      });
+      if (
+        this.disposed ||
+        epoch !== this.contextEpoch ||
+        this.state.active.mode !== "session" ||
+        this.state.active.sessionId !== sessionId
+      ) {
+        return;
+      }
+      const older = createTranscript();
+      for (const event of page.events ?? []) applyTranscriptEvent(older, event);
+      const existing = new Set(this.state.transcript.entries.map(entryKey));
+      const prepend = older.entries.filter((entry) => !existing.has(entryKey(entry)));
+      if (prepend.length > 0) {
+        this.state.transcript.entries.unshift(...prepend);
+      }
+      const firstCursor = firstEventCursor(page.events ?? []);
+      this.oldestCursor = firstCursor ?? this.oldestCursor;
+      this.set({
+        loadingOlder: false,
+        historyError: false,
+        hasMoreHistory: Boolean(page.hasMore),
+        transcriptVersion: this.state.transcriptVersion + 1,
+      });
+    } catch (error) {
+      if (this.disposed) return;
+      if (epoch === this.contextEpoch) {
+        this.set({ loadingOlder: false, historyError: true });
         this.showToast(errorText(error), "error");
       }
     }
@@ -882,24 +1052,14 @@ export class AgentController {
     }
   }
 
-  async restartHost(): Promise<void> {
-    if (this.state.hostRestarting || this.disposed) return;
-    this.set({ hostRestarting: true });
-    const epoch = this.contextEpoch;
+  async loadAttachment(artifact: string): Promise<Blob> {
+    return this.api.getAttachmentContent(artifact);
+  }
+
+  async openAttachment(artifact: string): Promise<void> {
     try {
-      const info = await this.api.restartHost();
-      if (this.disposed) return;
-      this.applyInfo(info);
-      this.set({ hostRestarting: false });
-      this.showToast("hibo Host 已重启", "success");
-      await this.refreshSessions();
-      if (!this.disposed && epoch === this.contextEpoch && this.state.active.mode === "session") {
-        this.stopStream();
-        await this.resyncActiveSession(epoch);
-      }
+      await this.api.openAttachment(artifact);
     } catch (error) {
-      if (this.disposed) return;
-      this.set({ hostRestarting: false });
       this.showToast(errorText(error), "error");
     }
   }
@@ -967,6 +1127,9 @@ export class AgentController {
           transcriptVersion: this.state.transcriptVersion + 1,
           cursor: 0,
           loadingSession: false,
+          loadingOlder: false,
+          historyError: false,
+          hasMoreHistory: false,
         });
         sessionId = meta.id;
         this.ensureStream(sessionId, epoch);
@@ -1004,8 +1167,11 @@ export class AgentController {
 
   async stopActive(): Promise<void> {
     if (this.state.active.mode !== "session" || !this.state.active.sessionId) return;
+    const sessionId = this.state.active.sessionId;
+    this.clearAutoResume(sessionId);
+    this.clearResumedMarker(sessionId);
     try {
-      await this.api.cancelSession(this.state.active.sessionId);
+      await this.api.cancelSession(sessionId);
     } catch (error) {
       this.showToast(errorText(error), "error");
     }
@@ -1298,11 +1464,85 @@ export class AgentController {
   }
 
   openSettings(): void {
-    this.set({ settingsOpen: true });
+    this.set({ settingsOpen: true, modelConfigLoading: true, modelConfigError: null });
+    void this.loadModelConfig();
   }
 
   closeSettings(): void {
     this.set({ settingsOpen: false });
+  }
+
+  async loadModelConfig(): Promise<void> {
+    if (this.modelConfigInFlight) return;
+    this.modelConfigInFlight = true;
+    this.set({ modelConfigLoading: true, modelConfigError: null });
+    try {
+      const modelConfig = await this.api.getModelConfig();
+      if (this.disposed) return;
+      this.set({
+        modelConfig,
+        modelConfigLoading: false,
+        modelSetupRequired: needsModelSetup(modelConfig),
+      });
+    } catch (error) {
+      if (this.disposed) return;
+      this.set({
+        modelConfigLoading: false,
+        modelConfigError: errorText(error),
+      });
+    } finally {
+      this.modelConfigInFlight = false;
+    }
+  }
+
+  async discoverModels(
+    input: DiscoverModelsRequest,
+  ): Promise<{ ok: boolean; models: ModelOption[]; error?: string }> {
+    try {
+      const models = await this.api.discoverModels(input);
+      return { ok: true, models };
+    } catch (error) {
+      return { ok: false, models: [], error: errorText(error) };
+    }
+  }
+
+  async saveModelConfig(
+    input: UpdateModelConfigRequest,
+  ): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const result = await this.api.updateModelConfig(input);
+      if (this.disposed) return { ok: false, error: "页面已关闭" };
+      this.applyInfo(result.info);
+      this.set({
+        modelConfig: result.modelConfig,
+        modelConfigError: null,
+        modelSetupRequired: needsModelSetup(result.modelConfig),
+      });
+      return { ok: true };
+    } catch (error) {
+      const message = errorText(error);
+      if (
+        error instanceof ApiError &&
+        (error.code === "host_unavailable" ||
+          error.code === "timeout" ||
+          error.code === "network_error")
+      ) {
+        const [modelConfig, info] = await Promise.all([
+          this.api.getModelConfig().catch(() => null),
+          this.api.getInfo().catch(() => null),
+        ]);
+        if (this.disposed) return { ok: false, error: message };
+        if (modelConfig) {
+          this.set({
+            modelConfig,
+            modelConfigError: null,
+            modelSetupRequired: needsModelSetup(modelConfig),
+          });
+        }
+        if (info) this.applyInfo(info);
+      }
+      return { ok: false, error: message };
+    }
   }
 
   private startPolling(): void {
@@ -1330,10 +1570,15 @@ export class AgentController {
     const storedSeen = loadSeenTurns(this.storage);
     const storedResumed = loadResumedTurns(this.storage);
     try {
-      const [info, sessions, workspaces] = await Promise.all([
+      const modelConfigResult = this.api.getModelConfig().then(
+        (modelConfig) => ({ modelConfig, error: null }),
+        (error: unknown) => ({ modelConfig: null, error: errorText(error) }),
+      );
+      const [info, sessions, workspaces, modelConfigState] = await Promise.all([
         this.api.getInfo(),
         this.api.listSessions(),
         this.api.listWorkspaces(),
+        modelConfigResult,
       ]);
       if (this.disposed) return;
       const running = info?.host?.status === "running";
@@ -1342,6 +1587,8 @@ export class AgentController {
       saveSeenTurns(this.storage, seenTurns);
       this.resumedTurns = pruneResumedTurns(storedResumed, sessions);
       saveResumedTurns(this.storage, this.resumedTurns);
+      const setupRequired =
+        modelConfigState.error === null && needsModelSetup(modelConfigState.modelConfig);
       this.set({
         info,
         hostAvailable: running,
@@ -1350,6 +1597,11 @@ export class AgentController {
         sessions,
         workspaces,
         seenTurns,
+        modelConfig: modelConfigState.modelConfig,
+        modelConfigError: modelConfigState.error,
+        modelConfigLoading: false,
+        modelSetupRequired: setupRequired,
+        settingsOpen: setupRequired,
       });
       const savedId = loadActiveSession(this.storage);
       if (
@@ -1377,6 +1629,9 @@ export class AgentController {
     this.clearConnectionTimer();
     for (const timer of this.toastTimers.values()) clearTimeout(timer);
     this.toastTimers.clear();
+    for (const timer of this.autoResumeTimers.values()) clearTimeout(timer);
+    this.autoResumeTimers.clear();
+    this.autoResumeAttempts.clear();
     if (this.dialogResolver) {
       const resolver = this.dialogResolver;
       this.dialogResolver = null;

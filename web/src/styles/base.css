@@ -65,10 +65,7 @@ svg.icon {
   border: 0;
 }
 
-:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
-}
+
 
 .app {
   height: 100vh;
@@ -149,7 +146,7 @@ svg.icon {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: var(--muted);
+  color: var(--ink-muted);
   font-size: 13px;
 }
 
@@ -158,7 +155,7 @@ svg.icon {
   margin: 12vh auto 0;
   padding: 28px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-legacy);
   background: #fff;
   text-align: center;
 }
@@ -171,7 +168,7 @@ svg.icon {
 
 .fatal-state p {
   margin: 0 0 18px;
-  color: var(--muted);
+  color: var(--ink-muted);
   white-space: pre-wrap;
 }
 

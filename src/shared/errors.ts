@@ -10,6 +10,7 @@ export type ErrorCode =
   | "payload_too_large"
   | "internal"
   | "host_unavailable"
+  | "provider_unavailable"
   | "timeout";
 
 export class AppError extends Error {
@@ -53,6 +54,10 @@ export class AppError extends Error {
 
   static hostUnavailable(message: string): AppError {
     return new AppError("host_unavailable", 503, message, true);
+  }
+
+  static providerUnavailable(message: string): AppError {
+    return new AppError("provider_unavailable", 502, message, true);
   }
 
   static timeout(message: string): AppError {

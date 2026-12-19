@@ -57,7 +57,6 @@ graph TD
   CLI["cli/main.ts<br/>命令分发"] --> LC["cli/local-client.ts<br/>服务发现、自动拉起、HTTP/SSE"]
   CLI --> CMD["cli/commands.ts<br/>命令与终端渲染"]
   CLI --> PROF["service/profile.ts<br/>初始化配置与检查"]
-  LC --> PROF
   LC -->|"HTTP + Bearer token<br/>127.0.0.1"| API["service/http-api.ts<br/>鉴权、路由、JSON/SSE"]
   CMD -. "仅 hips serve 动态加载" .-> MAIN["service/main.ts<br/>组合根"]
   MAIN --> HM["service/host-manager.ts<br/>唯一 Host 生命周期"]
@@ -68,11 +67,13 @@ graph TD
   API --> HM
   API --> STATIC["service/web-static.ts<br/>静态资源与启动注入"]
   API --> FS["service/fs-browse.ts<br/>目录列表（目录选择器）"]
+  AS --> ATT["service/attachment-files.ts<br/>附件只读内容与系统打开"]
   STATIC --> WEBDIST["web-dist/<br/>Vite 构建产物"]
   WEB["web/<br/>React 页面与控制器"] -->|"HTTP + Bearer token<br/>127.0.0.1"| API
   WEB -->|"npm run build"| WEBDIST
   AS --> SM["service/session-meta.ts<br/>会话元数据"]
   AS --> WS["service/workspace-store.ts<br/>工作区元数据与顺序"]
+  AS -->|"读取与更新模型配置"| PROF
   AS --> HM
   HM -->|"SDK HTTP/JSON"| HOST["hibo Host<br/>hibo.exe"]
   HM -->|"子进程"| HOST
@@ -101,21 +102,21 @@ graph TD
 
 前端源码分层：
 
-- `web/src/components/`：按界面区域拆分。`Sidebar/` 管理工作区与会话列表，`Conversation/` 管理标题、消息、工具过程、阻塞与 Host 横幅，`Composer/` 管理输入、附件与发送/停止按钮，`Overlays/` 管理对话框与提示。
+- `web/src/components/`：按界面区域拆分。`Sidebar/` 管理工作区与会话列表，`Conversation/` 管理标题、Markdown 消息、附件缩略图与放大、工具过程、阻塞横幅与历史加载，`Composer/` 管理输入、附件与发送/停止按钮，`Overlays/` 管理对话框与提示。
 - `web/src/app/AgentController.ts`：浏览器状态的唯一所有者。它调用 API，维护会话列表、活动会话、事件投影、SSE 重连、轮询、上传、对话框和临时提示。React 组件只读状态并调用控制器方法。
-- `web/src/core/`：纯逻辑模块。`workspaces.ts` 负责工作区分组、状态环派生和已读 Turn 记录；`transcript.ts` 把事件投影为消息和 Turn；`format.ts` 负责路径、标题与错误文本；`icons.ts` 保存图标几何。
+- `web/src/core/`：纯逻辑模块。`workspaces.ts` 负责工作区分组、状态环派生和已读 Turn 记录；`transcript.ts` 把事件投影为消息和 Turn；`format.ts` 负责路径、标题与错误文本；`model-presets.ts` 保存服务商预设、默认 DeepSeek 与首次模型配置判定；`icons.ts` 保存图标几何。
 - `web/src/api/client.ts`：服务 HTTP/SSE 客户端。它只访问同源 `/v1`，携带注入的服务 token。
 
 依赖方向：
 
-- `cli` 通过本地 HTTP API 访问会话和 Host。`hips init` 直接调用 `profile.ts`；`cli/local-client.ts` 用 `profile.ts` 的 `isProfileInitialized` 判断能否自动拉起服务。`hips serve` 只在执行该命令时动态加载 `service/main.ts`；其他 CLI 命令不加载 hibo 依赖。
-- `http-api.ts` 调用 `agent-service.ts` 与 `fs-browse.ts`。Host 状态、重启和停止调用 `host-manager.ts`。目录列表只读，供 Web 目录选择器使用。
+- `cli` 通过本地 HTTP API 访问会话和 Host。`hips init` 直接调用 `profile.ts`；`cli/local-client.ts` 自动拉起服务时不检查配置是否存在，由服务创建 DeepSeek 默认配置。`hips serve` 只在执行该命令时动态加载 `service/main.ts`；其他 CLI 命令不加载 hibo 依赖。
+- `http-api.ts` 调用 `agent-service.ts` 与 `fs-browse.ts`。Host 状态、重启和停止调用 `host-manager.ts`。目录列表只读，供 Web 目录选择器使用。附件内容与系统打开通过 `attachment-files.ts` 读取 `data/attachments/` 内的真实文件；写入仍只归 hibo Host。`attachment-files.ts` 拒绝目录外路径和符号链接逃逸。
 - `http-api.ts` 调用 `web-static.ts` 提供无鉴权的 GET 静态入口。`web-static.ts` 只读取 `web-dist/`，把服务 token、版本与协议注入 `index.html`。它只依赖 Node 标准库和 `shared/errors.ts`，不读取会话或 Host 状态。
-- `agent-service.ts` 调用 `host-manager.ts` 取当前 SDK 客户端与 Host 连接信息，并直接读取 hibo Host 的 SSE 接口。它调用 `session-meta.ts` 与 `workspace-store.ts` 读写元数据，并编排工作区路径变更后的会话更新与删除工作区时的会话清理。
+- `agent-service.ts` 调用 `host-manager.ts` 取当前 SDK 客户端与 Host 连接信息，并直接读取 hibo Host 的 SSE 接口。它调用 `session-meta.ts` 与 `workspace-store.ts` 读写元数据，并编排工作区路径变更后的会话更新与删除工作区时的会话清理。模型配置读写由它调用 `profile.ts`，保存后通过 `host-manager.ts` 重启 Host。
 - `host-manager.ts` 是唯一持有 `AgentClient` 和 Host 子进程的模块。它读取 `run/api.json`，并在停止、替换旧 Host 或清理失效发现文件时删除该文件。
-- `session-meta.ts` 依赖 `shared/paths.ts`、`shared/errors.ts`、`shared/fs.ts`、`shared/log.ts`、`shared/protocol.ts` 和 `workspace-store.ts`，用于解析/迁移会话所属工作区。`workspace-store.ts` 只负责 `app/workspaces.json`；默认工作区记录 id 为 `default`。`profile.ts` 依赖 `shared/paths.ts`、`builtin-skill.ts` 和 Node 标准库。
+- `session-meta.ts` 依赖 `shared/paths.ts`、`shared/errors.ts`、`shared/fs.ts`、`shared/log.ts`、`shared/protocol.ts` 和 `workspace-store.ts`，用于解析/迁移会话所属工作区。`workspace-store.ts` 只负责 `app/workspaces.json`；默认工作区记录 id 为 `default`。`profile.ts` 负责初始化与读写 `config.toml` 的 `[model.default]`，依赖 `shared/paths.ts`、`shared/fs.ts`、`shared/protocol.ts`、`builtin-skill.ts` 和 Node 标准库，不依赖 hibo 运行时模块。
 - 只有 `service-instance.ts` 写 `run/service.json` 和 `run/service.lock`，并持有本地服务单实例通道。
-- 只有 hibo Host 写 `data/`、`logs/agent.log`、`run/agent.lock` 和正常写入 `run/api.json`。应用不读写 `data/` 下的 hibo 执行数据。`HostManager` 读取并清理 `run/api.json` 属于 Host 生命周期管理。
+- 只有 hibo Host 写 `data/`、`logs/agent.log`、`run/agent.lock` 和正常写入 `run/api.json`。应用不写 `data/` 下的 hibo 执行数据；`attachment-files.ts` 只读 `data/attachments/` 内的附件并提供系统打开委托。`HostManager` 读取并清理 `run/api.json` 属于 Host 生命周期管理。
 
 ## 4. 数据流向
 
@@ -148,16 +149,27 @@ flowchart TD
   API -->|"直接 deleteData() → 删元数据"| AS
   AS -->|"终止运行并清理执行数据"| HOST
   AS -->|"删除元数据文件"| SM
+  API -->|"附件内容 / 系统打开请求"| AS
+  AS -->|"只读附件 / 委托系统程序"| ATT["service/attachment-files.ts"]
+  ATT -->|"校验真实路径后只读"| DATA
+  ATT -. "目录外、非文件、不存在" .-> API
 
   WEB["Web 页面<br/>web/"] -->|"GET / · /assets/*<br/>构建产物"| STATIC["service/web-static.ts"]
   STATIC -->|"注入 boot JSON 的 index.html"| WEB
   WEB -->|"GET /v1/sessions · /v1/workspaces · /v1/info<br/>PATCH/DELETE · SSE"| API
   WEB -->|"GET /v1/fs/directories（目录选择器）"| API
+  WEB -->|"GET/PUT /v1/settings/model<br/>POST /v1/settings/model/discover"| API
+  API -->|"读取/保存模型配置 · 获取模型列表"| AS
+  AS -->|"读取/原子更新模型配置"| PROFILE["service/profile.ts"]
+  AS -->|"保存后重启 Host"| HM
+  AS -->|"模型列表 / 连通性检测"| MODEL
+  PROFILE -->|"config.toml [model.default]"| CONFIG["config.toml"]
   API -->|"会话状态、lastTurn、工作区 · 事件帧"| WEB
   WEB -->|"localStorage：活动会话、已读 Turn ID、重试标记"| BROWSER["浏览器本地存储"]
 
   HOST -. "启动/重启失败、退出" .-> HM
   HM -. "host_unavailable" .-> API
+  AS -. "保存后 Host 重启失败：配置已写入" .-> API
   SM -. "非法路径、损坏文件" .-> API
   WS -. "非法/重复路径、损坏文件" .-> API
   FS -. "目录不存在、不可读" .-> API
@@ -165,9 +177,11 @@ flowchart TD
 
 Web 数据流不变量：
 
-- 会话、Turn、消息、工具过程、阻塞与 Host 状态的唯一来源是本地服务和 hibo。前端不持久化这些数据副本。断线或刷新后，前端用会话详情和 `events(after cursor)` 重建投影。
+- 会话、Turn、消息、工具过程、阻塞与 Host 状态的唯一来源是本地服务和 hibo。前端不持久化这些数据副本。打开会话时先读取会话详情和 `events?limit=60` 最新一页，再从页尾 cursor 继续 SSE；用户滚动到顶部时用 `events?limit=60&before=<最旧游标>` 增量加载更早一页并保持滚动位置；内容不足一屏时自动继续加载。断线后仍用 `events(after cursor)` 续传。hibo 事件接口只支持 `after` 游标，服务在内存中缓存已取事件窗口并按页边界过滤，浏览器始终只收到一页。
+- 历史分页页首对齐到 `message.accepted` 或 `turn.started` 边界。分页响应 `nextCursor` 是页尾事件游标，不是会话最新游标。单页不足以覆盖完整 Turn 时服务扩大缓存窗口直到边界完整。
+- 对话区使用 AI Elements（shadcn/ui Base UI 组件）构建：消息为 `Message` / `MessageContent`，正文由 `MessageResponse` 经 Streamdown 流式渲染（GFM 表格、代码高亮、数学与 Mermaid 插件），工具调用为 `Tool` / `ToolHeader` / `ToolContent` / `ToolInput` / `ToolOutput`，运行状态用 `Spinner` + `Shimmer`，输入区由 `InputGroup` 组件组合。样式采用 Tailwind CSS v4 与 shadcn CSS 变量，主题变量位于 `web/src/styles/tailwind.css`；历史消息滚动、分页和自动重试仍由 `Conversation` 与 `AgentController` 控制。用户消息与附件位于同一右侧内容列；图片附件通过只读接口取 blob 并生成对象 URL，点击显示放大层；非图片附件点击调用系统默认程序打开；附件卡片不显示文件名。
 - SSE 重连复用最后处理的持久事件 cursor。`model.delta` 的 cursor 为 `null`，前端只把它作为暂态流式文本，`model.committed` 到达后以冻结文本为准。
-- 阻塞 Turn 重试成功后，hibo 快照在 Turn 结束前仍保留 `blocked` 记录。前端在 `hips.resumedTurns.v1` 记录本地重试标记。标记有效时，活动会话保持 `running`，不因轮询中的残留 `blocked` 禁用输入或重现横幅。收到新的 `turn.blocked`、`turn.ended`、`turn.started` 事件，或会话状态变为 `idle`、`running` 时清除标记；`unknown` 表示 Host 暂不可用，保留标记等待恢复。Host 重启后的 resync 丢弃未冻结的流式文本，避免以新 attempt 重放的增量与旧文本拼接。
+- `turn.blocked` 且 `retryable !== false` 时，前端立即把本地 Turn 转为运行中、写入 `hips.resumedTurns.v1` 本地标记并自动调用 `resume`，按 0.5s 起指数退避、最长 15s 持续重试，不显示阻塞界面。hibo 快照在重试 Turn 结束前仍保留 `blocked` 记录；标记有效时活动会话保持 `running`，不因轮询中的残留 `blocked` 禁用输入或重现横幅。收到新的 `turn.blocked`、`turn.ended`、`turn.started` 事件，或会话状态变为 `idle`、`running` 时清除标记；`unknown` 表示 Host 暂不可用，保留标记等待恢复。不可重试的 `blocked` 仍保留手动处理横幅。Host 重启后的 resync 丢弃未冻结的流式文本，避免以新 attempt 重放的增量与旧文本拼接。
 - 会话标题在首次发送时由第一条用户文本或附件名生成。生成规则在前端 `autoTitle`，只影响创建请求的 `title` 字段。
 - 工作区状态环的优先级固定为：需要处理（存在 `blocked` 会话）> 运行中（存在 `running` 会话）> 已完成（存在未读 completed Turn）> 空闲。只有存在运行中会话时执行呼吸动画。已归档会话不参与工作区状态环和会话数量。
 - 工作区名称取 `name`，为空时回退为目录最后一段。工作区按服务端返回的顺序展示；新工作区置顶，可拖动排序。默认工作区不可删除。
@@ -175,6 +189,8 @@ Web 数据流不变量：
 - 已读 Turn ID 和活动会话保存在浏览器 `localStorage`，按服务 origin 隔离；工作区与归档标记由服务端持久化。服务重启更换端口后浏览器 UI 偏好丢失，工作区和会话数据仍保留。
 - 活动草稿按 `workspaceId` 跟踪所属工作区；轮询发现工作区路径变化时同步草稿目录，工作区被删除时退回默认工作区草稿。
 - 删除会话调用 hibo `deleteData()` 直接终止运行并清理执行数据，不再取消并等待空闲；删除工作区会级联终止并清理其全部会话。
+- 设置弹窗分为“模型接入”和“系统信息”两个分类。模型接入通过 `GET/PUT /v1/settings/model` 读取和保存 `config.toml`；保存前检查在途 Turn，保存后重启 Host。`POST /v1/settings/model/discover` 获取模型列表并作为连通性指示灯数据来源；只有请求的协议与地址与已保存配置一致时才使用已保存密钥，API 不返回密钥。模型接入页按常见服务商提供预置协议与服务地址，自定义时才输入协议与地址。默认服务商与默认配置为 DeepSeek（`https://api.deepseek.com/v1`、`deepseek-chat`）。
+- 浏览器初始化时同时读取模型配置。需要配置 API Key 的预设服务商缺少密钥或模型为空时，自动弹出独立的“配置模型”弹窗（不显示设置分类栏），直接提供 DeepSeek 服务商、API Key 与模型选择，并聚焦 API Key 输入框；本地 Ollama 与自定义服务无密钥时不强制弹窗。模型配置读取失败时，设置页显示错误与重试，不自动弹出 API Key 表单。
 
 消息路径不变量：
 
@@ -188,18 +204,18 @@ Web 数据流不变量：
 
 | 状态 | 所有者 | 位置 | 写入方 |
 | --- | --- | --- | --- |
-| 模型配置、Skills（含内置 hips-workspace-tools） | 应用初始化 | `.hips/config.toml`、`.hips/skills/` | `profile.ts` 或用户 |
+| 模型配置、Skills（含内置 hips-workspace-tools） | `profile.ts` | `.hips/config.toml`、`.hips/skills/` | `profile.ts`（初始化与设置页保存）、用户 |
 | 工作区元数据、顺序 | `workspace-store.ts` | `.hips/app/workspaces.json` | `workspace-store.ts` |
 | 会话元数据（含 workspaceId、archived） | `session-meta.ts` | `.hips/app/session-meta/*.json` | `session-meta.ts` |
 | 本地服务发现、记录与单实例通道 | `service-instance.ts` | `.hips/run/service.json`、`service.lock`；OS 命名管道 / 抽象 Unix socket | `service-instance.ts` |
 | 应用日志 | `shared/log.ts` | `.hips/logs/app.log` | 服务与 HostManager |
 | hibo 子进程与当前客户端 | `host-manager.ts` | 进程内 | `host-manager.ts` |
-| hibo 执行数据、共享记忆、附件、产物、任务 | hibo Host | `.hips/data/` | hibo Host |
+| hibo 执行数据、共享记忆、附件、产物、任务 | hibo Host | `.hips/data/` | hibo Host；`attachment-files.ts` 只读附件内容并委托系统程序打开 |
 | hibo 执行锁 | hibo Host | `.hips/run/agent.lock` | hibo Host |
 | hibo 发现文件 | hibo Host 写入，HostManager 生命周期清理 | `.hips/run/api.json` | hibo Host；HostManager 删除残留/停止后的文件 |
 | hibo 日志 | hibo Host | `.hips/logs/agent.log` | hibo Host |
 | Web 构建产物 | Vite 构建 | `web-dist/` | `npm run build` |
-| 浏览器界面状态（活动会话、已读 Turn ID、阻塞重试标记、草稿、工作区/会话列表投影、设置弹窗、连接状态、SSE cursor） | `AgentController` | 浏览器内存；`hips.activeSession.v1`、`hips.seenTurns.v1`、`hips.resumedTurns.v1` 存入 `localStorage` | `AgentController` |
+| 浏览器界面状态（活动会话、已读 Turn ID、阻塞重试标记、草稿、工作区/会话列表投影、设置弹窗、模型配置视图、连接状态、SSE cursor） | `AgentController` | 浏览器内存；`hips.activeSession.v1`、`hips.seenTurns.v1`、`hips.resumedTurns.v1` 存入 `localStorage` | `AgentController` |
 
 ## 6. Host 生命周期
 
@@ -234,7 +250,7 @@ Web 数据流不变量：
 
 ## 8. 本地服务生命周期
 
-- `service/main.ts` 检查 `config.toml` 存在。未初始化时报错退出。
+- `service/main.ts` 通过 `ensureDefaultProfile` 确保 `config.toml` 存在；缺失时创建 DeepSeek 默认配置（空 `api_key`）并继续启动，由 Web 设置弹窗提示用户输入 API Key。
 - `service-instance.ts` 先以 home 的真实路径哈希创建操作系统级独占通道：Windows 为命名管道 `\\.\pipe\hips-service-<hash>`，Linux 为抽象 Unix socket `\0hips-service-<hash>`。第二个进程绑定同名通道得到 `EADDRINUSE`，拒绝启动。通道由内核在进程退出或崩溃时自动释放，不依赖删除文件，因此没有失效锁接管竞态。
 - 取得通道后写入 `run/service.lock`：`pid`、`token`、`startedAt`。该文件是当前实例记录，供 CLI 判断启动窗口和清理所有权；单实例准入只由 OS 通道决定。
 - 生成服务 token。token 写入 `run/service.json`、`run/service.lock` 和 Web 页面启动配置。token 不写日志。
@@ -249,7 +265,7 @@ Web 数据流不变量：
 - HTTP 鉴权：除 `GET /health` 和静态 Web GET 入口外，所有请求都要求 `Authorization: Bearer <服务 token>`。未认证的非 GET `/health` 返回 `401`，认证后返回 `405`。不返回 CORS 头。
 - 静态 Web GET 入口包括 `/`、`/index.html`、`/assets/*` 和 `/hibo-icon.png`。它们的响应包含内嵌服务 token 的页面或页面资源。服务只监听回环地址，页面中的 token 与 `run/service.json` 中的 token 等价。静态入口只接受 GET。
 - 服务 token 只写入 `run/service.json`、`run/service.lock` 和页面注入的启动配置。hibo Host token 只在服务内部使用。CLI 和外部 HTTP 调用方只接触服务 token。
-- 模型 `api_key` 只存在于 `config.toml`。应用不读取、不记录、不通过 API 返回它。
+- 模型 `api_key` 只保存在 `config.toml`。应用在读取与更新模型配置时解析并保留它，但不写入日志、不通过 HTTP API 返回；`GET/PUT /v1/settings/model` 只暴露 `apiKeyConfigured`。
 - hibo 不可用或网络错误映射为 `503 host_unavailable`；hibo 超时映射为 `504 timeout`。两者 `retryable` 为 `true`。
 - 本地服务拒绝启动时退出码为 1，错误写 stderr。
 - 未知字段在 HTTP 请求体、路径和查询参数校验一次；进入领域函数的值已确定类型。

@@ -51,14 +51,19 @@ test("help, version and unknown commands use documented exit codes", async (t) =
   assert.equal(fs.existsSync(path.join(home, "run", "service.json")), false);
 });
 
-test("init writes config non-interactively and refuses missing input or repeat init", async (t) => {
+test("init defaults to DeepSeek and refuses invalid input or repeat init", async (t) => {
   const mock = await startMockModelServer();
   t.after(() => mock.close());
-  const home = tempHome(t);
-  const missing = await runCli(home, ["init"]);
-  assert.equal(missing.code, 1);
-  assert.match(missing.stderr, /缺少 --base-url/);
+  const defaultsHome = tempHome(t);
+  const defaults = await runCli(defaultsHome, ["init"]);
+  assert.equal(defaults.code, 0, defaults.stderr);
+  const defaultsConfig = fs.readFileSync(path.join(defaultsHome, "config.toml"), "utf8");
+  assert.match(defaultsConfig, /^provider = "openai-compatible"$/m);
+  assert.match(defaultsConfig, /^base_url = "https:\/\/api\.deepseek\.com\/v1"$/m);
+  assert.match(defaultsConfig, /^model = "deepseek-chat"$/m);
+  assert.match(defaultsConfig, /^api_key = ""$/m);
 
+  const home = tempHome(t);
   const badProvider = await runCli(home, [
     "init",
     "--provider",
@@ -447,21 +452,8 @@ test("chat exits 1 when event stream reconnect attempts are exhausted", async (t
   assert.ok(fake.state.sseAfters.length >= 2);
 });
 
-test("serve runs in the foreground, refuses a duplicate, and stops cleanly", async (t) => {
-  const uninitialized = tempHome(t);
-  const notReady = await runCli(uninitialized, ["serve"]);
-  assert.equal(notReady.code, 1);
-  assert.match(notReady.stderr, /尚未初始化/);
-
+test("serve auto-initializes DeepSeek defaults, refuses a duplicate, and stops cleanly", async (t) => {
   const home = tempHome(t);
-  const init = await runCli(home, [
-    "init",
-    "--base-url",
-    "http://127.0.0.1:1/v1",
-    "--model",
-    "mock-model",
-  ]);
-  assert.equal(init.code, 0, init.stderr);
   t.after(async () => {
     await forceCleanupRuntime(home);
   });
@@ -487,6 +479,9 @@ test("serve runs in the foreground, refuses a duplicate, and stops cleanly", asy
 
   const ready = await waitForService(home);
   await waitFor(() => /本地服务已启动/.test(stdout), 5_000, 50);
+  const autoConfig = fs.readFileSync(path.join(home, "config.toml"), "utf8");
+  assert.match(autoConfig, /^base_url = "https:\/\/api\.deepseek\.com\/v1"$/m);
+  assert.match(autoConfig, /^model = "deepseek-chat"$/m);
   assert.match(stdout, new RegExp(`http://127\\.0\\.0\\.1:${ready.discovery.port}`));
   assert.equal(stdout.includes(ready.discovery.token), false);
   assert.equal(stderr.includes(ready.discovery.token), false);

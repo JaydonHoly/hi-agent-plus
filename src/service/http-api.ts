@@ -6,10 +6,12 @@ import { isValidSessionId, isValidWorkspaceId } from "../shared/paths.js";
 import {
   DELIVERIES,
   MAX_SESSION_TITLE_LENGTH,
+  MODEL_PROVIDERS,
   SERVICE_PROTOCOL,
   SERVICE_VERSION,
   type Delivery,
   type ErrorEnvelope,
+  type ModelProvider,
   type TurnEvent,
 } from "../shared/protocol.js";
 import type { AgentService } from "./agent-service.js";
@@ -171,6 +173,22 @@ function parseAfter(url: URL): number {
   return value;
 }
 
+function parseOptionalPositiveInt(url: URL, key: string, max?: number): number | undefined {
+  const raw = url.searchParams.get(key);
+  if (raw === null) return undefined;
+  if (raw === "") throw AppError.invalidRequest(`${key} 不能为空`);
+  if (!/^\d+$/.test(raw)) throw AppError.invalidRequest(`${key} 必须是非负整数`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) throw AppError.invalidRequest(`${key} 超出范围`);
+  if (value < (key === "limit" ? 1 : 0)) {
+    throw AppError.invalidRequest(`${key} 超出范围`);
+  }
+  if (max !== undefined && value > max) {
+    throw AppError.invalidRequest(`${key} 不得超过 ${max}`);
+  }
+  return value;
+}
+
 function parseTurnId(url: URL): string | undefined {
   const value = url.searchParams.get("turnId");
   if (value === null) return undefined;
@@ -247,13 +265,27 @@ async function handleEvents(
   id: string,
   options: ApiServerOptions,
 ): Promise<void> {
-  rejectUnknownQuery(url, ["after", "turnId"]);
+  rejectUnknownQuery(url, ["after", "turnId", "before", "limit"]);
   const after = parseAfter(url);
   const turnId = parseTurnId(url);
+  const limit = parseOptionalPositiveInt(url, "limit", 200);
+  const before = parseOptionalPositiveInt(url, "before");
   const accept = String(req.headers.accept ?? "");
   const wantsSse = accept
     .split(",")
     .some((part) => part.trim().toLowerCase().startsWith("text/event-stream"));
+  if (limit !== undefined || before !== undefined) {
+    if (url.searchParams.has("after") || turnId !== undefined) {
+      throw AppError.invalidRequest("分页查询不能与 after 或 turnId 同时使用");
+    }
+    if (wantsSse) throw AppError.invalidRequest("分页查询只支持 JSON");
+    const batch = await options.agentService.eventsPage(id, {
+      ...(before !== undefined ? { before } : {}),
+      limit: limit ?? 50,
+    });
+    sendJson(res, 200, batch);
+    return;
+  }
   if (!wantsSse) {
     const batch = await options.agentService.eventsJson(id, after, turnId);
     sendJson(res, 200, batch);
@@ -388,11 +420,85 @@ async function handleRequest(
     segments.length === 4 && segments[1] === "sessions" && segments[3] === "events";
   const isDirectoryResource =
     segments.length === 3 && segments[1] === "fs" && segments[2] === "directories";
-  if (!isEventsResource && !isDirectoryResource) rejectUnknownQuery(url, []);
+  const isAttachmentContentResource =
+    segments.length === 3 && segments[1] === "attachments" && segments[2] === "content";
+  if (!isEventsResource && !isDirectoryResource && !isAttachmentContentResource) {
+    rejectUnknownQuery(url, []);
+  }
 
   if (segments.length === 2 && segments[1] === "info") {
     if (method !== "GET") throw AppError.methodNotAllowed("只支持 GET");
     sendJson(res, 200, await options.agentService.info());
+    return;
+  }
+
+  if (segments.length === 3 && segments[1] === "settings" && segments[2] === "model") {
+    if (method === "GET") {
+      sendJson(res, 200, { modelConfig: options.agentService.getModelConfig() });
+      return;
+    }
+    if (method === "PUT") {
+      const body = await parseJsonObject(req);
+      rejectUnknownKeys(body, ["provider", "baseUrl", "model", "apiKey", "clearApiKey"]);
+      if (
+        typeof body.provider !== "string" ||
+        !(MODEL_PROVIDERS as readonly string[]).includes(body.provider)
+      ) {
+        throw AppError.invalidRequest(
+          `不支持的模型协议: ${String(body.provider)}（可选 openai-compatible、anthropic）`,
+        );
+      }
+      if (typeof body.baseUrl !== "string" || typeof body.model !== "string") {
+        throw AppError.invalidRequest("baseUrl 和 model 必须是字符串");
+      }
+      if (body.apiKey !== undefined && typeof body.apiKey !== "string") {
+        throw AppError.invalidRequest("apiKey 必须是字符串");
+      }
+      if (body.clearApiKey !== undefined && typeof body.clearApiKey !== "boolean") {
+        throw AppError.invalidRequest("clearApiKey 必须是布尔值");
+      }
+      const result = await options.agentService.updateModelConfig({
+        provider: body.provider as ModelProvider,
+        baseUrl: body.baseUrl,
+        model: body.model,
+        apiKey: body.apiKey,
+        clearApiKey: body.clearApiKey,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+    throw AppError.methodNotAllowed("只支持 GET 或 PUT");
+  }
+
+  if (
+    segments.length === 4 &&
+    segments[1] === "settings" &&
+    segments[2] === "model" &&
+    segments[3] === "discover"
+  ) {
+    if (method !== "POST") throw AppError.methodNotAllowed("只支持 POST");
+    const body = await parseJsonObject(req);
+    rejectUnknownKeys(body, ["provider", "baseUrl", "apiKey"]);
+    if (
+      typeof body.provider !== "string" ||
+      !(MODEL_PROVIDERS as readonly string[]).includes(body.provider)
+    ) {
+      throw AppError.invalidRequest(
+        `不支持的模型协议: ${String(body.provider)}（可选 openai-compatible、anthropic）`,
+      );
+    }
+    if (typeof body.baseUrl !== "string") {
+      throw AppError.invalidRequest("baseUrl 必须是字符串");
+    }
+    if (body.apiKey !== undefined && typeof body.apiKey !== "string") {
+      throw AppError.invalidRequest("apiKey 必须是字符串");
+    }
+    const models = await options.agentService.discoverModels({
+      provider: body.provider as ModelProvider,
+      baseUrl: body.baseUrl,
+      apiKey: body.apiKey,
+    });
+    sendJson(res, 200, { models });
     return;
   }
 
@@ -402,6 +508,33 @@ async function handleRequest(
     const raw = url.searchParams.get("path");
     const inputPath = raw === null || raw.length === 0 ? undefined : raw;
     sendJson(res, 200, listDirectories(inputPath));
+    return;
+  }
+
+  if (isAttachmentContentResource) {
+    if (method !== "GET") throw AppError.methodNotAllowed("只支持 GET");
+    rejectUnknownQuery(url, ["artifact"]);
+    const artifact = url.searchParams.get("artifact");
+    if (!artifact) throw AppError.invalidRequest("artifact 不能为空");
+    const file = options.agentService.readAttachment(artifact);
+    res.writeHead(200, {
+      "Content-Type": file.contentType,
+      "Content-Length": file.bytes.length,
+      "Cache-Control": "no-store",
+    });
+    res.end(file.bytes);
+    return;
+  }
+
+  if (segments.length === 3 && segments[1] === "attachments" && segments[2] === "open") {
+    if (method !== "POST") throw AppError.methodNotAllowed("只支持 POST");
+    const body = await parseJsonObject(req);
+    rejectUnknownKeys(body, ["artifact"]);
+    if (typeof body.artifact !== "string" || !body.artifact.trim()) {
+      throw AppError.invalidRequest("artifact 必须是非空字符串");
+    }
+    await options.agentService.openAttachment(body.artifact);
+    sendJson(res, 200, { opened: true });
     return;
   }
 

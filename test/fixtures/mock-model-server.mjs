@@ -134,10 +134,31 @@ async function readJsonBody(req) {
 
 export async function startMockModelServer() {
   const requests = [];
+  const modelRequests = [];
   const blockCounts = new Map();
   const server = http.createServer(async (req, res) => {
     try {
-      if (req.method !== "POST" || !(req.url ?? "").endsWith("/chat/completions")) {
+      const pathname = (req.url ?? "").split("?")[0] ?? "";
+      if (req.method === "GET" && pathname.endsWith("/models")) {
+        modelRequests.push({
+          url: req.url,
+          authorization: req.headers.authorization ?? null,
+          apiKey: req.headers["x-api-key"] ?? null,
+        });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            object: "list",
+            data: [
+              { id: "mock-model", object: "model" },
+              { id: "mock-model-mini", object: "model" },
+              { id: "mock-model-zeta", object: "model" },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.method !== "POST" || !pathname.endsWith("/chat/completions")) {
         res.writeHead(404, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: { message: "not found" } }));
         return;
@@ -237,6 +258,7 @@ export async function startMockModelServer() {
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
     port: address.port,
     requests,
+    modelRequests,
     close: () =>
       new Promise((resolve, reject) => {
         server.close((error) => {

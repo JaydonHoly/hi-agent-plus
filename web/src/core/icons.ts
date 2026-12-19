@@ -98,6 +98,26 @@ export const ICONS = {
     paths:
       '<rect x="2" y="2.5" width="12" height="3" rx="1"/><path d="M3.2 5.5V12.4C3.2 12.9 3.6 13.3 4.1 13.3H11.9C12.4 13.3 12.8 12.9 12.8 12.4V5.5"/><path d="M8 11.2V7.5M6.4 9.1L8 7.5L9.6 9.1"/>',
   },
+  image: {
+    paths:
+      '<rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.5" cy="6" r="1.1"/><path d="M2.8 11.5l3.2-3 2.4 2.2 2-1.8 2.8 2.6"/>',
+  },
+  sheet: {
+    paths:
+      '<rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M6.5 6.5V13M10 6.5V13"/>',
+  },
+  fileArchive: {
+    paths:
+      '<path d="M3 5.5h10v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 12.5v-7Z"/><path d="M2.5 3h11v2.5h-11zM7 8h2M7 10.5h2"/>',
+  },
+  eye: {
+    paths:
+      '<path d="M1.5 8C3.1 5.1 5.3 3.6 8 3.6C10.7 3.6 12.9 5.1 14.5 8C12.9 10.9 10.7 12.4 8 12.4C5.3 12.4 3.1 10.9 1.5 8Z"/><circle cx="8" cy="8" r="2.2"/>',
+  },
+  eyeOff: {
+    paths:
+      '<path d="M2 2L14 14"/><path d="M6.5 3.9C7 3.7 7.5 3.6 8 3.6C10.7 3.6 12.9 5.1 14.5 8C13.9 9.1 13.1 10 12.2 10.7"/><path d="M10.1 10.1C9.5 10.7 8.8 11 8 11C5.3 11 3.1 9.5 1.5 8C2.1 6.9 2.9 6 3.8 5.3"/>',
+  },
 } as const;
 
 export type IconName = keyof typeof ICONS;

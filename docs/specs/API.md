@@ -52,6 +52,7 @@
 | 409 | `idempotency_conflict` | 同一 `clientId` 复用了不同输入 |
 | 413 | `payload_too_large` | 请求体超过上限 |
 | 500 | `internal` | 服务内部错误 |
+| 502 | `provider_unavailable` | 模型服务连接失败、超时或返回错误状态，`retryable` 为 `true` |
 | 503 | `host_unavailable` | hibo Host 不可用或网络错误，`retryable` 为 `true` |
 | 504 | `timeout` | 等待 hibo Host 操作超时，`retryable` 为 `true` |
 
@@ -119,6 +120,73 @@ Host 不可用时 `host` 为：
 ```
 
 `GET /v1/info` 在 Host 不可用时仍返回 `200`。`defaultWorkspace` 取默认工作区记录的当前路径。
+
+### 模型配置接口
+
+#### `GET /v1/settings/model`
+
+返回 `{ "modelConfig": ModelConfigView }`：
+
+```json
+{
+  "modelConfig": {
+    "provider": "openai-compatible",
+    "baseUrl": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "apiKeyConfigured": true,
+    "configPath": "D:\\Users\\user\\.hips\\config.toml"
+  }
+}
+```
+
+`provider` 为 `openai-compatible` 或 `anthropic`。`apiKeyConfigured` 表示是否已保存非空密钥。响应不包含 `api_key` 值。
+
+#### `PUT /v1/settings/model`
+
+请求体：
+
+```json
+{
+  "provider": "openai-compatible",
+  "baseUrl": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini",
+  "apiKey": "可选的新密钥",
+  "clearApiKey": false
+}
+```
+
+- `provider`、`baseUrl`、`model` 必填。`baseUrl` 只接受 `http` 或 `https`，不得包含用户名、密码、查询参数或片段；`model` 不得为空。
+- `apiKey` 可选。省略或空字符串表示保留已保存密钥；非空字符串覆盖已保存密钥。
+- `clearApiKey: true` 清空已保存密钥。不能与非空 `apiKey` 同时使用。
+- 保存前检查在途 Turn 或待处理输入；存在时返回 `409 busy`，不修改配置。
+- 校验通过后原子写入 `<home>/config.toml` 的 `[model.default]`，然后重启 hibo Host。
+- 成功返回 `200 { "modelConfig": ModelConfigView, "info": ServiceInfo }`。
+- 配置写入后若 hibo Host 重启失败，返回 `503 host_unavailable`，错误消息说明模型配置已保存但 Host 重启失败。此时 `config.toml` 已更新，Host 可能不可用。
+- 响应不包含 `api_key` 值。
+
+#### `POST /v1/settings/model/discover`
+
+查询模型服务可用模型并验证连通性。
+
+请求体：
+
+```json
+{
+  "provider": "openai-compatible",
+  "baseUrl": "https://api.openai.com/v1",
+  "apiKey": "可选的新密钥"
+}
+```
+
+- `provider`、`baseUrl` 校验规则与 `PUT /v1/settings/model` 相同。
+- `apiKey` 非空时使用该密钥请求模型服务。
+- `apiKey` 为空字符串时不携带密钥。
+- `apiKey` 省略时，仅当请求的 `provider` 与 `baseUrl` 与 `config.toml` 中保存的配置一致，才使用已保存密钥；`baseUrl` 不同不得发送已保存密钥。
+- 使用模型服务的模型列表接口：`openai-compatible` 请求 `GET <baseUrl>/models` 并携带 `Authorization: Bearer`；`anthropic` 请求 `GET <baseUrl>/v1/models` 并携带 `x-api-key` 与 `anthropic-version`。
+- 发现请求的 10 秒超时覆盖响应头与响应体读取。请求不跟随 HTTP 重定向，返回 3xx 时按失败处理。
+- 成功返回 `200 { "models": [{ "id": "模型 ID" }] }`，按 `id` 排序去重。
+- 连接失败、超时或模型服务返回非成功状态时返回 `502 provider_unavailable`。
+- 响应不包含 `api_key` 值。
 
 ### 工作区接口
 
@@ -335,7 +403,10 @@ Host 不可用时 `host` 为：
 
 - `after`：非负整数，默认 `0`。只返回游标大于 `after` 的持久事件。
 - `turnId`：可选。只返回指定 Turn 的事件。
-- 除 `after` 与 `turnId` 外的查询参数返回 `400 invalid_request`。其他路由不接受查询参数。
+- `limit`：可选，1 到 200 的整数。提供 `limit` 或 `before` 时进入历史分页 JSON 模式。
+- `before`：可选，非负整数事件游标。只返回游标小于 `before` 的事件；省略时取当前会话最新一页。
+- 分页参数不能与 `after` 或 `turnId` 同时使用，也不能配合 `Accept: text/event-stream`。非法参数返回 `400 invalid_request`。
+- 除 `after`、`turnId`、`before` 与 `limit` 外的查询参数返回 `400 invalid_request`。除 `GET /v1/attachments/content` 接受 `artifact` 与 `GET /v1/fs/directories` 接受 `path` 外，其他路由不接受查询参数。
 
 按 `Accept` 选择表示：
 
@@ -358,6 +429,8 @@ Host 不可用时 `host` 为：
 }
 ```
 
+分页 JSON 模式返回按游标升序的一页事件，并附加布尔字段 `hasMore`。页首对齐到 `message.accepted` 或 `turn.started` 边界，不把一条用户消息与对应 Turn 拆到两页；单页不足以覆盖完整 Turn 时按完整 Turn 返回。`nextCursor` 为页尾事件游标，客户端从该游标继续 SSE。没有 `before` 时按会话快照 `next_seq` 取最后一页。`limit` 默认 `50`，空字符串参数返回 `400 invalid_request`。
+
 SSE 帧只使用默认事件类型：
 
 ```text
@@ -366,6 +439,14 @@ data: {"v":1,"type":"...","ts":"...","cursor":"1","turn_id":"...","data":{}}
 ```
 
 事件信封沿用 hibo 公共事件。`model.delta` 的 `cursor` 为 `null`，不持久化，不重放。
+
+### `GET /v1/attachments/content`
+
+查询参数：`artifact` 为必填，值是 `POST /v1/attachments` 返回的 `artifact` 绝对路径。服务只读打开位于当前 home 的 `data/attachments/` 目录内的真实文件；目录外路径、符号链接逃逸或非文件路径返回 `400 invalid_request`；文件不存在返回 `404 not_found`。响应体为文件字节，`Content-Type` 按扩展名推断，`Cache-Control: no-store`。
+
+### `POST /v1/attachments/open`
+
+请求体：`{"artifact":"<artifact 绝对路径>"}`。服务校验路径与 `GET /v1/attachments/content` 相同，然后用系统默认程序打开该文件。成功返回 `200 {"opened":true}`；路径非法返回 `400 invalid_request`；文件不存在返回 `404 not_found`。
 
 ### `POST /v1/attachments`
 

@@ -3,12 +3,17 @@ import type {
   AttachmentRecord,
   DirectoryListing,
   EventBatch,
+  DiscoverModelsRequest,
   MessageReceipt,
+  ModelConfigView,
+  ModelOption,
   ServiceInfo,
   SessionDetail,
   SessionMeta,
   SessionSummary,
   TurnEvent,
+  UpdateModelConfigRequest,
+  UpdateModelConfigResponse,
   WorkspaceMeta,
 } from "../types.ts";
 
@@ -96,7 +101,16 @@ export interface HipsApi {
   cancelSession(id: string): Promise<unknown>;
   resumeSession(id: string): Promise<{ sessionId?: string; accepted?: boolean }>;
   getEvents(id: string, options?: { after?: number; turnId?: string }): Promise<EventBatch>;
+  getEventsPage(
+    id: string,
+    options: { before?: number; limit: number },
+  ): Promise<EventBatch>;
   uploadAttachment(file: File): Promise<AttachmentRecord>;
+  getAttachmentContent(artifact: string): Promise<Blob>;
+  openAttachment(artifact: string): Promise<void>;
+  getModelConfig(): Promise<ModelConfigView>;
+  updateModelConfig(input: UpdateModelConfigRequest): Promise<UpdateModelConfigResponse>;
+  discoverModels(input: DiscoverModelsRequest): Promise<ModelOption[]>;
   restartHost(): Promise<ServiceInfo>;
   eventsStream(
     id: string,
@@ -270,6 +284,15 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
         `/v1/sessions/${encodeURIComponent(id)}/events?${params.toString()}`,
       );
     },
+    async getEventsPage(id, pageOptions) {
+      const params = new URLSearchParams();
+      params.set("limit", String(pageOptions.limit));
+      if (pageOptions.before !== undefined) params.set("before", String(pageOptions.before));
+      return request<EventBatch>(
+        "GET",
+        `/v1/sessions/${encodeURIComponent(id)}/events?${params.toString()}`,
+      );
+    },
     async uploadAttachment(file) {
       let response: Response;
       try {
@@ -288,6 +311,44 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
       }
       if (!response.ok) throw await responseError(response);
       return (await response.json()) as AttachmentRecord;
+    },
+    async getAttachmentContent(artifact) {
+      let response: Response;
+      try {
+        response = await fetch(
+          `${baseUrl}/v1/attachments/content?artifact=${encodeURIComponent(artifact)}`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+      } catch (error) {
+        throw networkError(error);
+      }
+      if (!response.ok) throw await responseError(response);
+      return response.blob();
+    },
+    async openAttachment(artifact) {
+      await request<{ opened?: boolean }>("POST", "/v1/attachments/open", {
+        body: { artifact },
+      });
+    },
+    async getModelConfig() {
+      const body = await request<{ modelConfig: ModelConfigView }>(
+        "GET",
+        "/v1/settings/model",
+      );
+      return body.modelConfig;
+    },
+    async updateModelConfig(input) {
+      return request<UpdateModelConfigResponse>("PUT", "/v1/settings/model", {
+        body: input,
+      });
+    },
+    async discoverModels(input) {
+      const body = await request<{ models: ModelOption[] }>(
+        "POST",
+        "/v1/settings/model/discover",
+        { body: input },
+      );
+      return Array.isArray(body?.models) ? body.models : [];
     },
     async restartHost() {
       return request<ServiceInfo>("POST", "/v1/host/restart", { body: {} });

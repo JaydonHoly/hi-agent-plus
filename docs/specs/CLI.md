@@ -24,8 +24,8 @@ hips init [--provider <openai-compatible|anthropic>] [--base-url <url>] [--model
 - 创建 `.hips` 目录布局：`skills/`、`workspace/`、`run/`、`logs/`、`app/session-meta/`。
 - 写入内置 Skill `skills/hips-workspace-tools/SKILL.md`（已存在时不覆盖），让 hibo Agent 通过本 CLI 管理工作区与会话。
 - 写入唯一 `config.toml`，模型名为 `default`。
-- `provider` 缺省 `openai-compatible`。`base-url` 和 `model` 必填。`api-key` 可留空，用于本地模型。
-- 缺参数时在交互式终端提示输入。非交互终端缺必填参数时报错，退出码 1。
+- `provider` 缺省 `openai-compatible`。`openai-compatible` 缺省 `base-url` 为 `https://api.deepseek.com/v1`，缺省 `model` 为 `deepseek-chat`；`api-key` 可留空。选择 `anthropic` 时 `base-url` 与 `model` 必填。
+- 缺参数时在交互式终端提示输入；`openai-compatible` 的 `base-url`、`model` 提示显示 DeepSeek 默认值。非交互终端使用 DeepSeek 默认值（`openai-compatible`）或对必填缺失报错（`anthropic`），退出码 1。
 - 输入 API key 时不回显，也不写入标准输出。
 - `config.toml` 已存在时立即报错，不进入参数提示，不覆盖，退出码 1。
 - 配置格式和语义由 hibo 校验。本命令不解析 TOML，不复制 hibo 校验规则。
@@ -35,7 +35,7 @@ hips init [--provider <openai-compatible|anthropic>] [--base-url <url>] [--model
 
 - 在本地服务前台启动唯一 hibo Host 与 HTTP API。
 - 成功后输出服务地址和 home。服务 token 不输出。
-- `config.toml` 不存在时报错，退出码 1。
+- `config.toml` 不存在时自动创建 DeepSeek 默认配置（`https://api.deepseek.com/v1`、`deepseek-chat`、空 `api_key`）后启动。
 - 已有存活本地服务时报错，退出码 1。
 - `Ctrl+C` 时按有序停机流程清理。
 
@@ -138,7 +138,7 @@ node <package>/dist/service/main.js --home <home>
 - 子进程分离运行，标准输入输出被忽略。日志写 `<home>/logs/app.log`。
 - CLI 轮询 `run/service.json`，并验证 `GET /health` 与 `GET /v1/info` 通过认证。
 - 等待上限 20 秒。超时后报错并提示查看 `logs/app.log`。
-- 未初始化时（`config.toml` 不存在）不自动拉起服务，提示先执行 `hips init`。
+- `config.toml` 不存在时，服务自动创建 DeepSeek 默认配置后启动。
 
 ## 4. 退出码总表
 

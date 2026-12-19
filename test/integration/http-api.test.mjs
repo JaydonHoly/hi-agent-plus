@@ -683,3 +683,461 @@ test("workspaces, directory browsing, session archive, and cascade delete", asyn
   assert.equal(removed.status, 204);
   assert.equal((await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`)).status, 404);
 });
+
+test("session events support paginated history with boundary alignment", async () => {
+  const session = await createSession({ title: "分页测试" });
+  for (let index = 1; index <= 4; index += 1) {
+    const response = await apiRequest(
+      baseUrl,
+      token,
+      "POST",
+      `/v1/sessions/${session.id}/messages`,
+      { clientId: `page-${index}`, text: `分页消息 ${index}`, attachmentIds: [] },
+    );
+    assert.equal(response.status, 202);
+    await waitFor(async () => {
+      const detail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+      return (
+        detail.status === 200 &&
+        detail.body.status === "idle" &&
+        detail.body.snapshot.turns.length >= index
+      );
+    }, 8_000, 40);
+  }
+
+  const full = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?after=0`);
+  assert.equal(full.status, 200);
+  const allCursors = full.body.events.map((event) => Number(event.cursor));
+  assert.equal(allCursors.length, full.body.events.length);
+  assert.ok(allCursors.length >= 12);
+
+  const collected = [];
+  let before;
+  let pages = 0;
+  while (pages < 20) {
+    const previousBefore = before;
+    const query = before === undefined ? "?limit=4" : `?limit=4&before=${before}`;
+    const page = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events${query}`);
+    assert.equal(page.status, 200);
+    assert.ok(Array.isArray(page.body.events));
+    assert.ok(page.body.events.length > 0);
+    if (previousBefore !== undefined) {
+      assert.ok(
+        page.body.events.every((event) => Number(event.cursor) < previousBefore),
+        JSON.stringify({ previousBefore, cursors: page.body.events.map((event) => event.cursor) }),
+      );
+    }
+    collected.unshift(...page.body.events.map((event) => Number(event.cursor)));
+    pages += 1;
+    if (!page.body.hasMore) break;
+    before = Number(page.body.events[0].cursor);
+    assert.ok(Number.isFinite(before));
+  }
+  assert.deepEqual(collected, allCursors);
+  assert.ok(pages >= 2);
+  for (const page of [collected]) {
+    assert.equal(new Set(page).size, page.length);
+  }
+
+  const latest = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?limit=3`);
+  assert.equal(latest.status, 200);
+  assert.equal(latest.body.events.at(-1).cursor, full.body.events.at(-1).cursor);
+  assert.equal(latest.body.hasMore, true);
+  assert.equal(latest.body.events[0].type, "message.accepted");
+  assert.equal(latest.body.nextCursor, latest.body.events.at(-1).cursor);
+  const oneTurn = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?limit=1`);
+  assert.equal(oneTurn.status, 200);
+  assert.equal(oneTurn.body.events[0].type, "message.accepted");
+  assert.equal(oneTurn.body.events.at(-1).type, "turn.ended");
+  assert.equal(oneTurn.body.nextCursor, oneTurn.body.events.at(-1).cursor);
+  assert.equal(oneTurn.body.hasMore, true);
+
+  const beforeNewTurn = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events?limit=3`);
+  const fifth = await apiRequest(
+    baseUrl,
+    token,
+    "POST",
+    `/v1/sessions/${session.id}/messages`,
+    { clientId: "page-5", text: "分页消息 5", attachmentIds: [] },
+  );
+  assert.equal(fifth.status, 202);
+  await waitFor(async () => {
+    const detail = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`);
+    return (
+      detail.status === 200 &&
+      detail.body.status === "idle" &&
+      detail.body.snapshot.turns.length >= 5
+    );
+  }, 8_000, 40);
+  const refreshedLatest = await apiRequest(
+    baseUrl,
+    token,
+    "GET",
+    `/v1/sessions/${session.id}/events?limit=3`,
+  );
+  assert.equal(refreshedLatest.status, 200);
+  assert.ok(
+    Number(refreshedLatest.body.events.at(-1).cursor) >
+      Number(beforeNewTurn.body.events.at(-1).cursor),
+  );
+  assert.equal(refreshedLatest.body.nextCursor, refreshedLatest.body.events.at(-1).cursor);
+
+  for (const query of [
+    "?limit=0",
+    "?limit=201",
+    "?limit=",
+    "?before=",
+    "?limit=2&after=0",
+    "?limit=2&turnId=t_missing",
+    "?limit=abc",
+    "?before=abc",
+  ]) {
+    const invalid = await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}/events${query}`);
+    assert.equal(invalid.status, 400, query);
+    assert.equal(invalid.body.error.code, "invalid_request");
+  }
+  const badSse = await fetch(`${baseUrl}/v1/sessions/${session.id}/events?limit=2`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+  });
+  assert.equal(badSse.status, 400);
+  await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
+});
+
+test("attachment content is served read-only and open rejects outside paths", async () => {
+  const upload = await fetch(`${baseUrl}/v1/attachments`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-File-Name": "content.txt",
+    },
+    body: "content-endpoint-body",
+  });
+  assert.equal(upload.status, 201);
+  const record = await upload.json();
+  assert.ok(record.artifact);
+
+  const contentUrl = `${baseUrl}/v1/attachments/content?artifact=${encodeURIComponent(record.artifact)}`;
+  const content = await fetch(contentUrl, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(content.status, 200);
+  assert.match(content.headers.get("content-type") ?? "", /^text\/plain/);
+  assert.equal(await content.text(), "content-endpoint-body");
+  assert.equal((await fetch(contentUrl)).status, 401);
+
+  const outsideFile = path.join(profile.dir, "outside.txt");
+  fs.writeFileSync(outsideFile, "secret");
+  const outsideContent = await fetch(
+    `${baseUrl}/v1/attachments/content?artifact=${encodeURIComponent(outsideFile)}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  assert.equal(outsideContent.status, 400);
+  const missingContent = await fetch(
+    `${baseUrl}/v1/attachments/content?artifact=${encodeURIComponent(
+      path.join(profile.paths.dataDir, "attachments", "missing.txt"),
+    )}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  assert.equal(missingContent.status, 404);
+  const directoryContent = await fetch(
+    `${baseUrl}/v1/attachments/content?artifact=${encodeURIComponent(
+      path.join(profile.paths.dataDir, "attachments"),
+    )}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  assert.equal(directoryContent.status, 400);
+  const dotName = "..notes.txt";
+  fs.writeFileSync(path.join(profile.paths.dataDir, "attachments", dotName), "dot-name");
+  const dotNameContent = await fetch(
+    `${baseUrl}/v1/attachments/content?artifact=${encodeURIComponent(
+      path.join(profile.paths.dataDir, "attachments", dotName),
+    )}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  assert.equal(dotNameContent.status, 200);
+  assert.equal(await dotNameContent.text(), "dot-name");
+
+  const openOutside = await apiRequest(baseUrl, token, "POST", "/v1/attachments/open", {
+    artifact: outsideFile,
+  });
+  assert.equal(openOutside.status, 400);
+  assert.equal(openOutside.body.error.code, "invalid_request");
+  const openMissing = await apiRequest(baseUrl, token, "POST", "/v1/attachments/open", {
+    artifact: path.join(profile.paths.dataDir, "attachments", "missing.txt"),
+  });
+  assert.equal(openMissing.status, 404);
+  const openBlank = await apiRequest(baseUrl, token, "POST", "/v1/attachments/open", {
+    artifact: "",
+  });
+  assert.equal(openBlank.status, 400);
+});
+
+test("model settings read, validate, reject busy changes, and apply by restarting host", async () => {
+  const initial = await apiRequest(baseUrl, token, "GET", "/v1/settings/model");
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.modelConfig.provider, "openai-compatible");
+  assert.equal(initial.body.modelConfig.baseUrl, mock.baseUrl);
+  assert.equal(initial.body.modelConfig.model, "mock-model");
+  assert.equal(initial.body.modelConfig.apiKeyConfigured, true);
+  assert.equal(initial.body.modelConfig.configPath, profile.paths.configFile);
+  assert.doesNotMatch(JSON.stringify(initial.body), /test-key|api_key/);
+
+  const discovered = await apiRequest(baseUrl, token, "POST", "/v1/settings/model/discover", {
+    provider: "openai-compatible",
+    baseUrl: mock.baseUrl,
+  });
+  assert.equal(discovered.status, 200);
+  assert.deepEqual(
+    discovered.body.models.map((item) => item.id),
+    ["mock-model", "mock-model-mini", "mock-model-zeta"],
+  );
+  assert.doesNotMatch(JSON.stringify(discovered.body), /test-key|api_key/);
+  assert.equal(mock.modelRequests.at(-1)?.authorization, "Bearer test-key");
+
+  const discoveredWithoutKey = await apiRequest(
+    baseUrl,
+    token,
+    "POST",
+    "/v1/settings/model/discover",
+    { provider: "openai-compatible", baseUrl: mock.baseUrl, apiKey: "" },
+  );
+  assert.equal(discoveredWithoutKey.status, 200);
+  assert.equal(mock.modelRequests.at(-1)?.authorization, null);
+
+  let probeAuthorization = "unset";
+  let probeApiKey = "unset";
+  let probeAnthropicVersion = "unset";
+  let probePath = "";
+  let probeHits = 0;
+  const probe = http.createServer((req, res) => {
+    probeHits += 1;
+    probePath = req.url ?? "";
+    probeAuthorization = req.headers.authorization ?? "";
+    probeApiKey = req.headers["x-api-key"] ?? "";
+    probeAnthropicVersion = req.headers["anthropic-version"] ?? "";
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "probe-model" }] }));
+  });
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const probeAddress = probe.address();
+  assert.ok(probeAddress && typeof probeAddress === "object");
+  try {
+    const probeResult = await apiRequest(
+      baseUrl,
+      token,
+      "POST",
+      "/v1/settings/model/discover",
+      {
+        provider: "openai-compatible",
+        baseUrl: `http://127.0.0.1:${probeAddress.port}/v1`,
+      },
+    );
+    assert.equal(probeResult.status, 200);
+    assert.deepEqual(probeResult.body.models, [{ id: "probe-model" }]);
+    assert.equal(probeAuthorization, "");
+    assert.equal(probePath, "/v1/models");
+
+    const anthropicProbe = await apiRequest(
+      baseUrl,
+      token,
+      "POST",
+      "/v1/settings/model/discover",
+      {
+        provider: "anthropic",
+        baseUrl: `http://127.0.0.1:${probeAddress.port}`,
+        apiKey: "anthropic-key",
+      },
+    );
+    assert.equal(anthropicProbe.status, 200);
+    assert.equal(probePath, "/v1/models");
+    assert.equal(probeApiKey, "anthropic-key");
+    assert.equal(probeAnthropicVersion, "2023-06-01");
+    assert.equal(probeAuthorization, "");
+
+    const anthropicV1Result = await apiRequest(
+      baseUrl,
+      token,
+      "POST",
+      "/v1/settings/model/discover",
+      {
+        provider: "anthropic",
+        baseUrl: `http://127.0.0.1:${probeAddress.port}/v1`,
+        apiKey: "anthropic-key",
+      },
+    );
+    assert.equal(anthropicV1Result.status, 200);
+    assert.equal(probePath, "/v1/v1/models");
+
+    let redirectTargetHits = 0;
+    const redirectTarget = http.createServer((req, res) => {
+      redirectTargetHits += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "redirected-model" }] }));
+    });
+    await new Promise((resolve) => redirectTarget.listen(0, "127.0.0.1", resolve));
+    const redirectAddress = redirectTarget.address();
+    assert.ok(redirectAddress && typeof redirectAddress === "object");
+    const redirector = http.createServer((req, res) => {
+      res.writeHead(302, {
+        Location: `http://127.0.0.1:${redirectAddress.port}/models`,
+      });
+      res.end();
+    });
+    await new Promise((resolve) => redirector.listen(0, "127.0.0.1", resolve));
+    const redirectAddressInfo = redirector.address();
+    assert.ok(redirectAddressInfo && typeof redirectAddressInfo === "object");
+    try {
+      const beforeHits = probeHits;
+      const redirectResult = await apiRequest(
+        baseUrl,
+        token,
+        "POST",
+        "/v1/settings/model/discover",
+        {
+          provider: "openai-compatible",
+          baseUrl: `http://127.0.0.1:${redirectAddressInfo.port}/v1`,
+          apiKey: "redirect-key",
+        },
+      );
+      assert.equal(redirectResult.status, 502);
+      assert.equal(redirectResult.body.error.code, "provider_unavailable");
+      assert.equal(redirectTargetHits, 0);
+      assert.equal(probeHits, beforeHits);
+    } finally {
+      await new Promise((resolve) => redirectTarget.close(resolve));
+      await new Promise((resolve) => redirector.close(resolve));
+    }
+  } finally {
+    await new Promise((resolve) => probe.close(resolve));
+  }
+
+  const badDiscoverProvider = await apiRequest(
+    baseUrl,
+    token,
+    "POST",
+    "/v1/settings/model/discover",
+    { provider: "bad-provider", baseUrl: mock.baseUrl },
+  );
+  assert.equal(badDiscoverProvider.status, 400);
+  const badDiscoverUrl = await apiRequest(baseUrl, token, "POST", "/v1/settings/model/discover", {
+    provider: "openai-compatible",
+    baseUrl: "ftp://example.test",
+  });
+  assert.equal(badDiscoverUrl.status, 400);
+  const badDiscoverType = await apiRequest(
+    baseUrl,
+    token,
+    "POST",
+    "/v1/settings/model/discover",
+    { provider: "openai-compatible", baseUrl: mock.baseUrl, apiKey: 1 },
+  );
+  assert.equal(badDiscoverType.status, 400);
+  const unreachableDiscover = await apiRequest(
+    baseUrl,
+    token,
+    "POST",
+    "/v1/settings/model/discover",
+    { provider: "openai-compatible", baseUrl: "http://127.0.0.1:1/v1" },
+  );
+  assert.equal(unreachableDiscover.status, 502);
+  assert.equal(unreachableDiscover.body.error.code, "provider_unavailable");
+
+  const badProvider = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: "bad-provider",
+    baseUrl: mock.baseUrl,
+    model: "next-model",
+  });
+  assert.equal(badProvider.status, 400);
+  assert.equal(badProvider.body.error.code, "invalid_request");
+
+  const badUrl = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: "openai-compatible",
+    baseUrl: "ftp://example.test",
+    model: "next-model",
+  });
+  assert.equal(badUrl.status, 400);
+  assert.equal(badUrl.body.error.code, "invalid_request");
+
+  const wrongType = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: "openai-compatible",
+    baseUrl: mock.baseUrl,
+    model: "next-model",
+    apiKey: 123,
+  });
+  assert.equal(wrongType.status, 400);
+  assert.equal(wrongType.body.error.code, "invalid_request");
+
+  const session = await createSession({ title: "模型配置忙测试" });
+  await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/messages`, {
+    clientId: "model-settings-slow",
+    text: "SLOW",
+    delivery: "steer",
+  });
+  await waitFor(
+    async () =>
+      mock.requests.length >= 1 &&
+      (await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`)).body.status ===
+        "running",
+    5_000,
+    50,
+  );
+  const beforeConfig = fs.readFileSync(profile.paths.configFile, "utf8");
+  const beforePid = readJson(profile.paths.hiboApiFile).pid;
+  const busy = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: "openai-compatible",
+    baseUrl: mock.baseUrl,
+    model: "mock-model-next",
+  });
+  assert.equal(busy.status, 409);
+  assert.equal(busy.body.error.code, "busy");
+  assert.equal(fs.readFileSync(profile.paths.configFile, "utf8"), beforeConfig);
+
+  await apiRequest(baseUrl, token, "POST", `/v1/sessions/${session.id}/cancel`, {});
+  await waitFor(
+    async () =>
+      (await apiRequest(baseUrl, token, "GET", `/v1/sessions/${session.id}`)).body.status ===
+        "idle",
+    5_000,
+    50,
+  );
+  await delay(100);
+  const updated = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: "openai-compatible",
+    baseUrl: `${mock.baseUrl}/`,
+    model: "mock-model-next",
+  });
+  assert.equal(updated.status, 200, JSON.stringify(updated.body));
+  assert.equal(updated.body.modelConfig.baseUrl, mock.baseUrl);
+  assert.equal(updated.body.modelConfig.model, "mock-model-next");
+  assert.equal(updated.body.modelConfig.apiKeyConfigured, true);
+  assert.equal(updated.body.info.host.status, "running");
+  assert.doesNotMatch(JSON.stringify(updated.body), /test-key|api_key/);
+  const afterPid = readJson(profile.paths.hiboApiFile).pid;
+  assert.notEqual(afterPid, beforePid);
+  const configText = fs.readFileSync(profile.paths.configFile, "utf8");
+  assert.match(configText, /^model = "mock-model-next"$/m);
+  assert.match(configText, /^api_key = "test-key"$/m);
+  const refreshed = await apiRequest(baseUrl, token, "GET", "/v1/settings/model");
+  assert.equal(refreshed.body.modelConfig.model, "mock-model-next");
+
+  const cleared = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: "openai-compatible",
+    baseUrl: mock.baseUrl,
+    model: "mock-model",
+    clearApiKey: true,
+  });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.modelConfig.apiKeyConfigured, false);
+  assert.match(fs.readFileSync(profile.paths.configFile, "utf8"), /^api_key = ""$/m);
+
+  const restored = await apiRequest(baseUrl, token, "PUT", "/v1/settings/model", {
+    provider: "openai-compatible",
+    baseUrl: mock.baseUrl,
+    model: "mock-model",
+    apiKey: "test-key",
+  });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.info.host.status, "running");
+  await apiRequest(baseUrl, token, "DELETE", `/v1/sessions/${session.id}`);
+});

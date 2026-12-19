@@ -279,6 +279,76 @@ export function getTurnTexts(turn: TurnEntry): { texts: string[]; streaming: boo
   return { texts, streaming: Boolean(streaming) };
 }
 
+export type TurnBlock =
+  | { kind: "text"; step: number; text: string; streaming: boolean }
+  | { kind: "tools"; step: number; tools: ToolEntry[] };
+
+export function getTurnBlocks(turn: TurnEntry): TurnBlock[] {
+  const textByStep = new Map<number, string>();
+  for (const [key, value] of Object.entries(turn.texts)) {
+    const step = Number(key);
+    if (Number.isFinite(step) && value) textByStep.set(step, value);
+  }
+  const toolsByStep = new Map<number, ToolEntry[]>();
+  for (const tool of turn.tools) {
+    const step = tool.step !== null && Number.isFinite(tool.step) ? tool.step : 0;
+    const list = toolsByStep.get(step) ?? [];
+    list.push(tool);
+    toolsByStep.set(step, list);
+  }
+  const streamingText = turn.streaming?.text ?? "";
+  let streamingKey: number | null = null;
+  if (streamingText) {
+    const step = turn.streaming?.step ?? 0;
+    const committed = textByStep.get(step);
+    if (committed === undefined) {
+      textByStep.set(step, streamingText);
+      streamingKey = step;
+    } else if (committed === streamingText) {
+      streamingKey = step;
+    } else {
+      const pseudo = Math.max(
+        0,
+        ...textByStep.keys(),
+        ...toolsByStep.keys(),
+        step,
+      ) + 0.5;
+      textByStep.set(pseudo, streamingText);
+      streamingKey = pseudo;
+    }
+  }
+  const hasText = [...textByStep.values()].some((value) => value.length > 0) || Boolean(streamingText);
+  if (
+    !hasText &&
+    (turn.status === "completed" || turn.status === "failed") &&
+    turn.end?.text
+  ) {
+    const nextStep =
+      Math.max(0, ...textByStep.keys(), ...toolsByStep.keys()) + 1;
+    textByStep.set(nextStep, turn.end.text);
+  }
+  const steps = [...new Set([...textByStep.keys(), ...toolsByStep.keys()])].sort(
+    (left, right) => left - right,
+  );
+  const blocks: TurnBlock[] = [];
+  for (const step of steps) {
+    const text = textByStep.get(step);
+    if (text) {
+      blocks.push({
+        kind: "text",
+        step,
+        text,
+        streaming: streamingKey !== null && step === streamingKey,
+      });
+    }
+    const tools = toolsByStep.get(step);
+    if (tools && tools.length > 0) {
+      blocks.push({ kind: "tools", step, tools });
+    }
+  }
+  return blocks;
+}
+
 export function getTurnBlockedInfo(transcript: Transcript): BlockedInfo | null {
   for (let index = transcript.entries.length - 1; index >= 0; index -= 1) {
     const entry = transcript.entries[index];

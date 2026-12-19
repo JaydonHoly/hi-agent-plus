@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  attachmentIconName,
   attachmentLabel,
+  attachmentView,
   autoTitle,
   normalizePath,
   pathKey,
@@ -24,11 +26,17 @@ import {
   sessionIndicator,
 } from "../../web/src/core/workspaces.ts";
 import {
+  PROVIDER_PRESETS,
+  detectPreset,
+  needsModelSetup,
+} from "../../web/src/core/model-presets.ts";
+import {
   applyTranscriptEvent,
   clearStreamingState,
   createTranscript,
   getLastBlockedTurn,
   getTurnBlockedInfo,
+  getTurnBlocks,
   getTurnTexts,
   markBlockedTurnRunning,
 } from "../../web/src/core/transcript.ts";
@@ -120,6 +128,53 @@ test("format helpers strip workspace context and derive stable session titles", 
   assert.equal(attachmentLabel({ type: "file", media_type: "text/plain" }), "文件（text/plain）");
   assert.equal(attachmentLabel({ type: "unsupported" }), "附件（unsupported）");
   assert.equal(attachmentLabel(null), null);
+
+  assert.deepEqual(
+    attachmentView({ name: "photo.png", kind: "image", artifact: "D:\\att\\photo.png" }),
+    { name: "photo.png", artifact: "D:\\att\\photo.png", kind: "image" },
+  );
+  assert.deepEqual(
+    attachmentView({ name: "notes.txt", type: "file", artifact: "D:\\att\\notes.txt" }),
+    { name: "notes.txt", artifact: "D:\\att\\notes.txt", kind: "doc" },
+  );
+  assert.equal(attachmentView({ name: "main.ts" })?.kind, "code");
+  assert.equal(attachmentView({ name: "data.csv" })?.kind, "sheet");
+  assert.equal(attachmentView({ name: "bundle.zip" })?.kind, "archive");
+  assert.equal(attachmentView({ name: "unknown.bin" })?.kind, "file");
+  assert.equal(attachmentIconName("image"), "image");
+  assert.equal(attachmentIconName("archive"), "fileArchive");
+  assert.equal(attachmentIconName("file"), "file");
+});
+
+test("model presets default to DeepSeek and detect missing API key setup", () => {
+  assert.equal(PROVIDER_PRESETS[0]?.id, "deepseek");
+  const base = {
+    provider: "openai-compatible",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    apiKeyConfigured: true,
+    configPath: "/tmp/config.toml",
+  };
+  assert.equal(detectPreset(base.provider, base.baseUrl), "deepseek");
+  assert.equal(needsModelSetup({ ...base, apiKeyConfigured: false }), true);
+  assert.equal(needsModelSetup(base), false);
+  assert.equal(needsModelSetup(null), true);
+  assert.equal(
+    needsModelSetup({
+      ...base,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      apiKeyConfigured: false,
+    }),
+    false,
+  );
+  assert.equal(
+    needsModelSetup({
+      ...base,
+      baseUrl: "http://127.0.0.1:8080/v1",
+      apiKeyConfigured: false,
+    }),
+    false,
+  );
 });
 
 test("workspace grouping, rings, and seen-turn bookkeeping follow the status priority", () => {
@@ -310,6 +365,44 @@ test("transcript projection groups turns, tools, streaming text, and terminal st
   assert.equal(turn.tools[0].preview, "{\"content\":\"hi\"}");
   assert.deepEqual(getTurnTexts(turn), { texts: ["文件内容：hi"], streaming: false });
   assert.equal(getTurnBlockedInfo(transcript), null);
+  assert.deepEqual(
+    getTurnBlocks(turn).map((block) => block.kind),
+    ["tools", "text"],
+  );
+});
+
+test("turn blocks keep text and tool calls in model output order", () => {
+  const transcript = createTranscript();
+  const events = [
+    event("message.accepted", { message_id: "m1", text: "检查", attachments: [] }, { cursor: "1" }),
+    event("turn.started", { turn_id: "t1", trigger_message_id: "m1" }, { cursor: "2" }),
+    event("model.committed", { turn_id: "t1", step: 0, text: "先检查文件" }, { cursor: "3" }),
+    event(
+      "tool.call",
+      { turn_id: "t1", call_id: "c1", name: "read_file", args: { path: "a.txt" }, step: 0 },
+      { cursor: "4" },
+    ),
+    event(
+      "tool.result",
+      { turn_id: "t1", call_id: "c1", ok: true, code: "ok", preview: "content", step: 0 },
+      { cursor: "5" },
+    ),
+    event("model.committed", { turn_id: "t1", step: 1, text: "检查完成" }, { cursor: "6" }),
+    event(
+      "turn.ended",
+      { turn_id: "t1", end: { status: "completed", text: "检查完成" } },
+      { cursor: "7" },
+    ),
+  ];
+  for (const item of events) applyTranscriptEvent(transcript, item);
+  const turn = transcript.entries[1];
+  const blocks = getTurnBlocks(turn);
+  assert.deepEqual(
+    blocks.map((block) =>
+      block.kind === "text" ? `text:${block.text}` : `tools:${block.tools.length}`,
+    ),
+    ["text:先检查文件", "tools:1", "text:检查完成"],
+  );
 });
 
 test("transcript projection handles streaming, retry attempts, blocks, and failures", () => {

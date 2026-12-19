@@ -13,6 +13,8 @@ import {
   type WorkspaceMeta,
 } from "../shared/protocol.js";
 import {
+  DEFAULT_MODEL_BASE_URL,
+  DEFAULT_MODEL_NAME,
   initProfile,
   isProfileInitialized,
   MODEL_PROVIDERS,
@@ -265,13 +267,28 @@ export async function commandInit(home: string, args: string[]): Promise<number>
   }
   let baseUrl = values["base-url"]?.trim();
   if (!baseUrl) {
-    if (!interactive) throw new CliError("缺少 --base-url（非交互式终端不能提示输入）");
-    baseUrl = (await ask("模型 Base URL: ")).trim();
+    if (providerRaw === "openai-compatible") {
+      baseUrl = interactive
+        ? (await ask(`模型 Base URL [${DEFAULT_MODEL_BASE_URL}]: `)).trim() ||
+          DEFAULT_MODEL_BASE_URL
+        : DEFAULT_MODEL_BASE_URL;
+    } else if (!interactive) {
+      throw new CliError("缺少 --base-url（非交互式终端不能提示输入）");
+    } else {
+      baseUrl = (await ask("模型 Base URL: ")).trim();
+    }
   }
   let model = values.model?.trim();
   if (!model) {
-    if (!interactive) throw new CliError("缺少 --model（非交互式终端不能提示输入）");
-    model = (await ask("模型名称: ")).trim();
+    if (providerRaw === "openai-compatible") {
+      model = interactive
+        ? (await ask(`模型名称 [${DEFAULT_MODEL_NAME}]: `)).trim() || DEFAULT_MODEL_NAME
+        : DEFAULT_MODEL_NAME;
+    } else if (!interactive) {
+      throw new CliError("缺少 --model（非交互式终端不能提示输入）");
+    } else {
+      model = (await ask("模型名称: ")).trim();
+    }
   }
   let apiKey = values["api-key"];
   if (apiKey === undefined) {
