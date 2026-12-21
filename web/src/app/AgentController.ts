@@ -53,6 +53,7 @@ import type {
   SessionMeta,
   SessionStatus,
   SessionSummary,
+  SkillSummary,
   ThinkingLevel,
   ToastItem,
   ToastKind,
@@ -77,6 +78,7 @@ export interface AppState {
   connectionStatus: ConnectionStatus;
   sessions: SessionSummary[];
   workspaces: WorkspaceMeta[];
+  skills: SkillSummary[];
   seenTurns: SeenTurns;
   active: ActiveState;
   activeMeta: SessionMeta | null;
@@ -216,6 +218,7 @@ export class AgentController {
       connectionStatus: "connected",
       sessions: [],
       workspaces: [],
+      skills: [],
       seenTurns: {},
       active: { mode: "draft", cwd: "", sessionId: null, workspaceId: null },
       activeMeta: null,
@@ -1630,10 +1633,11 @@ export class AgentController {
         (modelConfig) => ({ modelConfig, error: null }),
         (error: unknown) => ({ modelConfig: null, error: errorText(error) }),
       );
-      const [info, sessions, workspaces, modelConfigState] = await Promise.all([
+      const [info, sessions, workspaces, skills, modelConfigState] = await Promise.all([
         this.api.getInfo(),
         this.api.listSessions(),
         this.api.listWorkspaces(),
+        this.api.listSkills().catch(() => []),
         modelConfigResult,
       ]);
       if (this.disposed) return;
@@ -1652,6 +1656,7 @@ export class AgentController {
         connectionStatus: running ? "connected" : "disconnected",
         sessions,
         workspaces,
+        skills,
         seenTurns,
         modelConfig: modelConfigState.modelConfig,
         modelConfigError: modelConfigState.error,

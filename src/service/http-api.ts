@@ -435,6 +435,12 @@ async function handleRequest(
     return;
   }
 
+  if (segments.length === 2 && segments[1] === "skills") {
+    if (method !== "GET") throw AppError.methodNotAllowed("只支持 GET");
+    sendJson(res, 200, { skills: options.agentService.listSkills() });
+    return;
+  }
+
   if (segments.length === 3 && segments[1] === "settings" && segments[2] === "model") {
     if (method === "GET") {
       sendJson(res, 200, { modelConfig: options.agentService.getModelConfig() });

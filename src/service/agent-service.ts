@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { AttachmentRecord, MessageReceipt, SessionSnapshot, TurnEvent } from "hibo";
 import { AppError, mapHiboCode, mapHiboError } from "../shared/errors.js";
 import { readSseEvents } from "../shared/sse.js";
@@ -21,6 +23,7 @@ import {
   type SessionMeta,
   type SessionStatus,
   type SessionSummary,
+  type SkillSummary,
   type TurnOutcome,
   type UpdateModelConfigRequest,
   type UpdateModelConfigResponse,
@@ -254,6 +257,47 @@ export class AgentService {
 
   getModelConfig(): ModelConfigView {
     return readProfileModelConfig(this.options.paths.home);
+  }
+
+  listSkills(): SkillSummary[] {
+    const root = this.options.paths.skillsDir;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const skills: SkillSummary[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const file = path.join(root, entry.name, "SKILL.md");
+      try {
+        const content = fs.readFileSync(file, "utf8");
+        const meta: Record<string, string> = {};
+        const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+        if (frontmatter?.[1]) {
+          for (const line of frontmatter[1].split(/\r?\n/)) {
+            const separator = line.indexOf(":");
+            if (separator <= 0) continue;
+            const key = line.slice(0, separator).trim();
+            let value = line.slice(separator + 1).trim();
+            if (
+              (value.startsWith('"') && value.endsWith('"')) ||
+              (value.startsWith("'") && value.endsWith("'"))
+            ) {
+              value = value.slice(1, -1);
+            }
+            meta[key] = value;
+          }
+        }
+        const name = meta.name?.trim() || entry.name;
+        if (!name) continue;
+        skills.push({ name, description: meta.description?.trim() || "" });
+      } catch {
+        // Ignore unreadable or malformed skill directories.
+      }
+    }
+    return skills.sort((left, right) => left.name.localeCompare(right.name));
   }
 
   async discoverModels(input: DiscoverModelsRequest): Promise<ModelOption[]> {

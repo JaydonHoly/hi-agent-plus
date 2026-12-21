@@ -157,6 +157,11 @@ export interface ServiceInfo {
   host: HostInfo;
 }
 
+export interface SkillSummary {
+  name: string;
+  description: string;
+}
+
 export interface UpdateModelConfigResponse {
   modelConfig: ModelConfigView;
   info: ServiceInfo;

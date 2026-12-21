@@ -11,6 +11,7 @@ import type {
   SessionDetail,
   SessionMeta,
   SessionSummary,
+  SkillSummary,
   TurnEvent,
   UpdateModelConfigRequest,
   UpdateModelConfigResponse,
@@ -109,6 +110,7 @@ export interface HipsApi {
   getAttachmentContent(artifact: string): Promise<Blob>;
   openAttachment(artifact: string): Promise<void>;
   getModelConfig(): Promise<ModelConfigView>;
+  listSkills(): Promise<SkillSummary[]>;
   updateModelConfig(input: UpdateModelConfigRequest): Promise<UpdateModelConfigResponse>;
   discoverModels(input: DiscoverModelsRequest): Promise<ModelOption[]>;
   restartHost(): Promise<ServiceInfo>;
@@ -336,6 +338,10 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
         "/v2/settings/model",
       );
       return body.modelConfig;
+    },
+    async listSkills() {
+      const body = await request<{ skills: SkillSummary[] }>("GET", "/v2/skills");
+      return Array.isArray(body?.skills) ? body.skills : [];
     },
     async updateModelConfig(input) {
       return request<UpdateModelConfigResponse>("PUT", "/v2/settings/model", {

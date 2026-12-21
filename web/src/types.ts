@@ -4,6 +4,11 @@ export interface BootInfo {
   protocol: number;
 }
 
+export interface SkillSummary {
+  name: string;
+  description: string;
+}
+
 export type SessionStatus = "idle" | "running" | "blocked" | "unknown";
 export type TurnOutcome = "completed" | "canceled" | "failed";
 

@@ -3,8 +3,9 @@ import { AgentController, type AppState } from "./app/AgentController.ts";
 import { buildWorkspaces, type StorageLike } from "./core/workspaces.ts";
 import { pathKey } from "./core/format.ts";
 import type { BootInfo } from "./types.ts";
+import { FolderIcon, MessageSquareIcon, SparklesIcon } from "lucide-react";
 import { Sidebar } from "./components/Sidebar/Sidebar.tsx";
-import { Composer, Conversation } from "hibo-dialogue-ui";
+import { Composer, Conversation, type ComposerMenuGroup } from "hibo-dialogue-ui";
 import { THINKING_OPTIONS } from "./core/model-presets.ts";
 import { DialogHost } from "./components/Overlays/DialogHost.tsx";
 import { ToastHost } from "./components/Overlays/ToastHost.tsx";
@@ -46,6 +47,7 @@ const EMPTY_STATE: AppState = {
   connectionStatus: "connected",
   sessions: [],
   workspaces: [],
+  skills: [],
   seenTurns: {},
   active: { mode: "draft", cwd: "", sessionId: null, workspaceId: null },
   activeMeta: null,
@@ -106,6 +108,73 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       }),
     [state.workspaces, state.sessions, state.seenTurns],
   );
+
+  const composerMentionGroups = useMemo<ComposerMenuGroup[]>(() => {
+    const groups: ComposerMenuGroup[] = [];
+    const sessionItems = [...state.sessions]
+      .filter((item) => !item.session.archived)
+      .sort((left, right) =>
+        right.session.updatedAt.localeCompare(left.session.updatedAt),
+      )
+      .slice(0, 8)
+      .map((item) => {
+        const workspace = workspaces.find(
+          (entry) => entry.id === item.session.workspaceId,
+        );
+        const status =
+          item.status === "running"
+            ? "运行中"
+            : item.status === "blocked"
+              ? "已阻塞"
+              : null;
+        return {
+          id: `session:${item.session.id}`,
+          label: item.session.title || "未命名会话",
+          description: [
+            workspace?.label ?? item.session.workingDirectory,
+            status,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          icon: <MessageSquareIcon className="size-3.5" />,
+          keywords: [item.session.workingDirectory, workspace?.label ?? ""],
+        };
+      });
+    if (sessionItems.length > 0) {
+      groups.push({ id: "sessions", label: "会话", items: sessionItems });
+    }
+    if (workspaces.length > 0) {
+      groups.push({
+        id: "workspaces",
+        label: "工作区",
+        items: workspaces.map((workspace) => ({
+          id: `workspace:${workspace.id}`,
+          label: workspace.label,
+          description: workspace.path,
+          icon: <FolderIcon className="size-3.5" />,
+          keywords: [workspace.path],
+        })),
+      });
+    }
+    return groups;
+  }, [state.sessions, workspaces]);
+
+  const composerCommandGroups = useMemo<ComposerMenuGroup[]>(() => {
+    if (state.skills.length === 0) return [];
+    return [
+      {
+        id: "skills",
+        label: "技能",
+        items: state.skills.map((skill) => ({
+          id: `skill:${skill.name}`,
+          label: skill.name,
+          description: skill.description || "技能",
+          icon: <SparklesIcon className="size-3.5" />,
+          keywords: [skill.description],
+        })),
+      },
+    ];
+  }, [state.skills]);
 
   const actions = useMemo(() => {
     if (!controller) return null;
@@ -238,9 +307,17 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
                 id: item.localId,
                 name: item.name,
                 size: item.size,
+                mediaType: item.mediaType,
+                artifact: item.attachmentId,
                 uploading: item.status === "uploading",
                 error: item.status === "error" ? item.error ?? "上传失败" : null,
               }))}
+              loadAttachment={actions.loadAttachment}
+              onOpenAttachment={actions.openAttachment}
+              mentionGroups={composerMentionGroups}
+              commandGroups={
+                composerCommandGroups.length > 0 ? composerCommandGroups : undefined
+              }
               model={state.modelConfig?.model ?? null}
               modelConfigured={!state.modelSetupRequired && Boolean(state.modelConfig?.model)}
               onDiscoverModels={() => {
