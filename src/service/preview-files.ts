@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { AppError } from "../shared/errors.js";
 
 const PREVIEW_TICKET_TTL_MS = 10 * 60 * 1000;
@@ -53,10 +54,10 @@ function withinRoot(root: string, candidate: string): boolean {
   );
 }
 
-export function readSessionFile(
+export function resolveSessionFilePath(
   workspaceDirectory: string,
   filePath: string,
-): PreviewFileContent {
+): { resolved: string; relativePath: string } {
   if (typeof filePath !== "string" || !filePath.trim()) {
     throw AppError.invalidRequest("文件路径不能为空");
   }
@@ -89,23 +90,121 @@ export function readSessionFile(
     throw AppError.notFound("文件不存在");
   }
   if (!stat.isFile()) throw AppError.invalidRequest("路径不是文件");
+  return {
+    resolved: realTarget,
+    relativePath: path.relative(realRoot, realTarget).split(path.sep).join("/"),
+  };
+}
+
+export function readSessionFile(
+  workspaceDirectory: string,
+  filePath: string,
+): PreviewFileContent {
+  const { resolved, relativePath } = resolveSessionFilePath(
+    workspaceDirectory,
+    filePath,
+  );
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw AppError.notFound("文件不存在");
+  }
   if (stat.size > MAX_PREVIEW_FILE_BYTES) {
     throw AppError.payloadTooLarge("文件过大，无法在浏览器中预览");
   }
   let bytes: Buffer;
   try {
-    bytes = fs.readFileSync(realTarget);
+    bytes = fs.readFileSync(resolved);
   } catch {
     throw AppError.notFound("文件无法读取");
   }
-  const extension = path.extname(realTarget).toLowerCase();
-  const relativePath = path.relative(realRoot, realTarget).split(path.sep).join("/");
+  const extension = path.extname(resolved).toLowerCase();
   return {
     bytes,
     contentType: MIME_BY_EXTENSION[extension] ?? "application/octet-stream",
-    fileName: path.basename(realTarget),
+    fileName: path.basename(resolved),
     relativePath,
   };
+}
+
+export type SessionFileOpenMode = "default" | "reveal" | "openWith";
+
+function launchDetached(
+  command: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(command, args, {
+        env: { ...process.env, ...env },
+        stdio: "ignore",
+        windowsHide: false,
+        detached: true,
+      });
+    } catch (error) {
+      reject(
+        AppError.internal(
+          `打开文件失败: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+      return;
+    }
+    child.once("error", (error) => {
+      reject(AppError.internal(`打开文件失败: ${error.message}`));
+    });
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+export async function openSessionFileWithSystemProgram(
+  workspaceDirectory: string,
+  filePath: string,
+  mode: SessionFileOpenMode = "default",
+): Promise<void> {
+  const { resolved } = resolveSessionFilePath(workspaceDirectory, filePath);
+  if (process.platform === "win32") {
+    if (mode === "reveal") {
+      await launchDetached("explorer.exe", ["/select,", resolved]);
+      return;
+    }
+    if (mode === "openWith") {
+      await launchDetached("rundll32.exe", [
+        "shell32.dll,OpenAs_RunDLL",
+        resolved,
+      ]);
+      return;
+    }
+    await launchDetached(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Start-Process -FilePath $env:HIPS_OPEN_PATH",
+      ],
+      { HIPS_OPEN_PATH: resolved },
+    );
+    return;
+  }
+  if (process.platform === "darwin") {
+    if (mode === "reveal") {
+      await launchDetached("open", ["-R", resolved]);
+      return;
+    }
+    await launchDetached("open", [resolved]);
+    return;
+  }
+  if (mode === "reveal") {
+    await launchDetached("xdg-open", [path.dirname(resolved)]);
+    return;
+  }
+  await launchDetached("xdg-open", [resolved]);
 }
 
 export function createPreviewTicket(

@@ -774,6 +774,28 @@ async function handleRequest(
         return;
       }
     }
+    if (segments.length === 5 && segments[3] === "files" && segments[4] === "open") {
+      if (method !== "POST") throw AppError.methodNotAllowed("只支持 POST");
+      const body = await parseJsonObject(req);
+      rejectUnknownKeys(body, ["path", "mode"]);
+      if (typeof body.path !== "string" || !body.path.trim()) {
+        throw AppError.invalidRequest("path 必须是非空字符串");
+      }
+      const mode =
+        body.mode === undefined
+          ? "default"
+          : body.mode === "default" ||
+              body.mode === "reveal" ||
+              body.mode === "openWith"
+            ? body.mode
+            : null;
+      if (mode === null) {
+        throw AppError.invalidRequest("mode 必须是 default、reveal 或 openWith");
+      }
+      await options.agentService.openSessionFile(id, body.path, mode);
+      sendJson(res, 200, { opened: true });
+      return;
+    }
   }
 
   throw AppError.notFound("路由不存在");

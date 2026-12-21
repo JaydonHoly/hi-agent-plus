@@ -1166,6 +1166,65 @@ export class AgentController {
     this.showToast(`无法打开文件链接：${href}`, "error");
   }
 
+  async openDeliverableWithDefaultApp(filePath: string): Promise<void> {
+    await this.openSessionFile(filePath, "default");
+  }
+
+  async revealDeliverable(filePath: string): Promise<void> {
+    await this.openSessionFile(filePath, "reveal");
+  }
+
+  async openDeliverableWithOtherApp(filePath: string): Promise<void> {
+    await this.openSessionFile(filePath, "openWith");
+  }
+
+  private async openSessionFile(
+    filePath: string,
+    mode: "default" | "reveal" | "openWith",
+  ): Promise<void> {
+    const sessionId = this.activeSessionId();
+    if (!sessionId) return;
+    try {
+      await this.api.openSessionFile(sessionId, filePath, mode);
+    } catch (error) {
+      this.showToast(errorText(error), "error");
+    }
+  }
+
+  async openDeliverableInBrowser(filePath: string): Promise<void> {
+    const sessionId = this.activeSessionId();
+    if (!sessionId) return;
+    try {
+      const preview = await this.api.createFilePreview(sessionId, filePath);
+      const url = new URL(preview.url, window.location.origin).toString();
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch (error) {
+      this.showToast(errorText(error), "error");
+    }
+  }
+
+  async downloadDeliverable(filePath: string, fileName: string): Promise<void> {
+    const sessionId = this.activeSessionId();
+    if (!sessionId) return;
+    try {
+      const preview = await this.api.createFilePreview(sessionId, filePath);
+      const url = new URL(preview.url, window.location.origin).toString();
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("下载失败");
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = fileName || preview.name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (error) {
+      this.showToast(errorText(error), "error");
+    }
+  }
+
   private clientIdFor(sessionId: string, text: string, attachmentIds: string[]): string {
     const key = `${sessionId}\u0000${text}\u0000${attachmentIds.join(",")}`;
     if (this.pendingIdentity?.key === key) return this.pendingIdentity.clientId;

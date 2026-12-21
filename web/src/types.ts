@@ -212,4 +212,6 @@ export interface FilePreviewInfo {
   name: string;
 }
 
+export type SessionFileOpenMode = "default" | "reveal" | "openWith";
+
 export type ConnectionStatus = "connected" | "disconnected" | "restored";

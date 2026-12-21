@@ -5,6 +5,7 @@ import type {
   EventBatch,
   DiscoverModelsRequest,
   FilePreviewInfo,
+  SessionFileOpenMode,
   MessageReceipt,
   ModelConfigView,
   ModelOption,
@@ -111,6 +112,11 @@ export interface HipsApi {
   getAttachmentContent(artifact: string): Promise<Blob>;
   openAttachment(artifact: string): Promise<void>;
   createFilePreview(sessionId: string, path: string): Promise<FilePreviewInfo>;
+  openSessionFile(
+    sessionId: string,
+    path: string,
+    mode?: SessionFileOpenMode,
+  ): Promise<void>;
   getModelConfig(): Promise<ModelConfigView>;
   listSkills(): Promise<SkillSummary[]>;
   updateModelConfig(input: UpdateModelConfigRequest): Promise<UpdateModelConfigResponse>;
@@ -339,6 +345,13 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
         "POST",
         `/v2/sessions/${encodeURIComponent(sessionId)}/preview-url`,
         { body: { path } },
+      );
+    },
+    async openSessionFile(sessionId, path, mode = "default") {
+      await request<{ opened?: boolean }>(
+        "POST",
+        `/v2/sessions/${encodeURIComponent(sessionId)}/files/open`,
+        { body: { path, mode } },
       );
     },
     async getModelConfig() {

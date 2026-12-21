@@ -3,7 +3,14 @@ import { AgentController, type AppState } from "./app/AgentController.ts";
 import { buildWorkspaces, type StorageLike } from "./core/workspaces.ts";
 import { pathKey } from "./core/format.ts";
 import type { BootInfo } from "./types.ts";
-import { FolderIcon, MessageSquareIcon, SparklesIcon } from "lucide-react";
+import {
+  AppWindowIcon,
+  ExternalLinkIcon,
+  FolderIcon,
+  FolderOpenIcon,
+  MessageSquareIcon,
+  SparklesIcon,
+} from "lucide-react";
 import { Sidebar } from "./components/Sidebar/Sidebar.tsx";
 import {
   Composer,
@@ -226,6 +233,15 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
         controller.resolveDeliverableUrl(filePath),
       resolveFileLink: (href: string) => controller.resolveFileLink(href),
       fileLinkError: (href: string) => controller.showFileLinkError(href),
+      openDeliverableWithDefaultApp: (filePath: string) =>
+        controller.openDeliverableWithDefaultApp(filePath),
+      revealDeliverable: (filePath: string) => controller.revealDeliverable(filePath),
+      openDeliverableWithOtherApp: (filePath: string) =>
+        controller.openDeliverableWithOtherApp(filePath),
+      openDeliverableInBrowser: (filePath: string) =>
+        controller.openDeliverableInBrowser(filePath),
+      downloadDeliverable: (filePath: string, fileName: string) =>
+        controller.downloadDeliverable(filePath, fileName),
     };
   }, [controller]);
 
@@ -294,6 +310,43 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
             theme="light"
             loadAttachment={actions.loadAttachment}
             onOpenAttachment={actions.openAttachment}
+            onOpenDeliverableExternal={(item) =>
+              item.path
+                ? actions.openDeliverableWithDefaultApp(item.path)
+                : undefined
+            }
+            onDownloadDeliverable={(item) =>
+              item.path
+                ? actions.downloadDeliverable(item.path, item.name)
+                : undefined
+            }
+            deliverableActions={[
+              {
+                id: "browser",
+                label: "在浏览器中打开",
+                icon: <ExternalLinkIcon className="size-3.5" />,
+                onSelect: (item) =>
+                  item.path
+                    ? actions.openDeliverableInBrowser(item.path)
+                    : undefined,
+              },
+              {
+                id: "reveal",
+                label: "在文件资源管理器中显示",
+                icon: <FolderOpenIcon className="size-3.5" />,
+                onSelect: (item) =>
+                  item.path ? actions.revealDeliverable(item.path) : undefined,
+              },
+              {
+                id: "openWith",
+                label: "用其他应用打开…",
+                icon: <AppWindowIcon className="size-3.5" />,
+                onSelect: (item) =>
+                  item.path
+                    ? actions.openDeliverableWithOtherApp(item.path)
+                    : undefined,
+              },
+            ]}
             fileBrowser={{
               enabled: true,
               resolveUrl: (file) =>

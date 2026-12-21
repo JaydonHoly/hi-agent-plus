@@ -45,10 +45,12 @@ import {
 } from "./attachment-files.js";
 import {
   buildPreviewInfo,
+  openSessionFileWithSystemProgram,
   readSessionFile,
   verifyPreviewTicket,
   type PreviewFileContent,
   type PreviewFileInfo,
+  type SessionFileOpenMode,
 } from "./preview-files.js";
 import type { CreateSessionInput, SessionMetaStore } from "./session-meta.js";
 import type {
@@ -735,6 +737,15 @@ export class AgentService {
     const verified = verifyPreviewTicket(this.previewSecret, ticket);
     const meta = this.store.require(verified.sessionId);
     return readSessionFile(meta.workingDirectory, verified.path);
+  }
+
+  async openSessionFile(
+    sessionId: string,
+    filePath: string,
+    mode: SessionFileOpenMode = "default",
+  ): Promise<void> {
+    const meta = this.store.require(sessionId);
+    await openSessionFileWithSystemProgram(meta.workingDirectory, filePath, mode);
   }
 
   async hasActiveTurns(): Promise<boolean> {
