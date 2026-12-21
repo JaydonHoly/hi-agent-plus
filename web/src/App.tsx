@@ -62,8 +62,6 @@ const EMPTY_STATE: AppState = {
   activeMeta: null,
   sessionStatus: "idle",
   blockedInfo: null,
-  transcript: { entries: [] },
-  transcriptVersion: 0,
   timelineStore: EMPTY_TIMELINE_STORE,
   cursor: 0,
   loadingSession: false,
