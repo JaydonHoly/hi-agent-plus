@@ -4,8 +4,8 @@ import { buildWorkspaces, type StorageLike } from "./core/workspaces.ts";
 import { pathKey } from "./core/format.ts";
 import type { BootInfo } from "./types.ts";
 import { Sidebar } from "./components/Sidebar/Sidebar.tsx";
-import { Conversation } from "hibo-dialogue-ui";
-import { Composer } from "./components/Composer/Composer.tsx";
+import { Composer, Conversation } from "hibo-dialogue-ui";
+import { THINKING_OPTIONS } from "./core/model-presets.ts";
 import { DialogHost } from "./components/Overlays/DialogHost.tsx";
 import { ToastHost } from "./components/Overlays/ToastHost.tsx";
 import { AddWorkspaceDialog } from "./components/Overlays/AddWorkspaceDialog.tsx";
@@ -234,18 +234,43 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
               onStop={actions.stop}
               onAttachFiles={actions.attachFiles}
               onRemoveAttachment={actions.removeAttachment}
-              modelConfig={state.modelConfig}
+              attachments={state.attachments.map((item) => ({
+                id: item.localId,
+                name: item.name,
+                size: item.size,
+                uploading: item.status === "uploading",
+                error: item.status === "error" ? item.error ?? "上传失败" : null,
+              }))}
+              model={state.modelConfig?.model ?? null}
               modelConfigured={!state.modelSetupRequired && Boolean(state.modelConfig?.model)}
-              onDiscoverModels={actions.discoverModels}
+              onDiscoverModels={() => {
+                const config = state.modelConfig;
+                if (!config) {
+                  return Promise.resolve({
+                    ok: false,
+                    models: [],
+                    error: "模型尚未配置",
+                  });
+                }
+                return actions.discoverModels({
+                  provider: config.provider,
+                  baseUrl: config.baseUrl,
+                });
+              }}
               onSwitchModel={actions.switchModel}
-              onSwitchThinking={actions.switchThinking}
+              thinking={state.modelConfig?.thinking ?? "off"}
+              thinkingOptions={THINKING_OPTIONS}
+              onSwitchThinking={(thinking) =>
+                actions.switchThinking(
+                  thinking as Parameters<typeof actions.switchThinking>[0],
+                )
+              }
               onOpenSettings={actions.openSettings}
               running={state.active.mode === "session" && state.sessionStatus === "running"}
               blocked={state.active.mode === "session" && state.sessionStatus === "blocked"}
               hostAvailable={state.hostAvailable}
               submitting={state.submitting}
               loadingSession={state.loadingSession}
-              attachments={state.attachments}
               focusSignal={state.composerFocusSignal}
             />
           </div>
