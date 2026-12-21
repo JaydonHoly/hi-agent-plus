@@ -1,11 +1,13 @@
 import { ApiError, createApi, type HipsApi } from "../api/client.ts";
 import {
-  createHiboAdapter,
   createTimelineStore,
-  type HiboAdapter,
   type TimelineEntry,
   type TimelineStore,
 } from "hibo-dialogue-ui";
+import {
+  createHiboAdapter,
+  type HiboAdapter,
+} from "hibo-dialogue-ui/hibo";
 import {
   autoTitle,
   errorText,
