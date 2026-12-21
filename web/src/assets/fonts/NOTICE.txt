@@ -1,0 +1,10 @@
+HarmonyOS Sans SC
+Copyright 2021 Huawei Device Co., Ltd. All Rights Reserved.
+
+Source: https://developer.huawei.com/consumer/cn/design/resource/
+License: HarmonyOS Sans Font License (free for commercial use; redistribution of
+unmodified copies is permitted under the license terms).
+
+Files used:
+- HarmonyOS_Sans_SC_Light.ttf
+- HarmonyOS_Sans_SC_Regular.ttf

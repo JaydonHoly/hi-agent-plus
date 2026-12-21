@@ -126,7 +126,7 @@ test("AgentService cancels a slow turn and detects active turns", async (t) => {
   assert.equal(await service.hasActiveTurns(), false);
   const events = await service.eventsJson(session.id, 0);
   const ended = events.events.find((event) => event.type === "turn.ended");
-  assert.equal(ended?.data?.end?.status, "canceled");
+  assert.equal(ended?.data?.status, "canceled");
 });
 
 test("AgentService delete kills active work immediately, removes hibo data, and keeps metadata on failure", async (t) => {
@@ -218,19 +218,19 @@ test("event streams end cleanly when the host generation restarts", async (t) =>
     attachmentIds: [],
     delivery: "steer",
   });
-  const detail = await waitIdle(service, session.id);
-  const late = await service.eventsJson(session.id, detail.snapshot.next_seq);
-  const after = Number.parseInt(late.nextCursor, 10);
+  await waitIdle(service, session.id);
+  const all = await service.eventsJson(session.id, 0);
+  const after = Number.parseInt(all.nextCursor, 10);
   const controller = new AbortController();
   const stream = await service.openEventStream(session.id, {
-    after: Number.isFinite(after) ? after : detail.snapshot.next_seq,
+    after: Number.isFinite(after) ? after : 0,
     signal: controller.signal,
   });
   const received = [];
   const consuming = (async () => {
     let count = 0;
     for await (const event of stream) {
-      received.push({ type: event.type, cursor: event.cursor });
+      received.push({ type: event.type, seq: event.seq });
       count += 1;
     }
     return count;

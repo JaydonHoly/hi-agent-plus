@@ -4,7 +4,7 @@ import { buildWorkspaces, type StorageLike } from "./core/workspaces.ts";
 import { pathKey } from "./core/format.ts";
 import type { BootInfo } from "./types.ts";
 import { Sidebar } from "./components/Sidebar/Sidebar.tsx";
-import { Conversation } from "./components/Conversation/Conversation.tsx";
+import { Conversation } from "hibo-dialogue-ui";
 import { Composer } from "./components/Composer/Composer.tsx";
 import { DialogHost } from "./components/Overlays/DialogHost.tsx";
 import { ToastHost } from "./components/Overlays/ToastHost.tsx";

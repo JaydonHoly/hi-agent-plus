@@ -8,7 +8,7 @@ function writeServiceDiscovery(home, port, token) {
     path.join(home, "run", "service.json"),
     JSON.stringify({
       version: "0.1.0",
-      protocol: 1,
+      protocol: 2,
       pid: process.pid,
       port,
       token,
@@ -59,7 +59,7 @@ export async function startFakeHipsService(t, options) {
     try {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (req.method === "GET" && url.pathname === "/health") {
-        sendJson(res, 200, { status: "ok", version: "0.1.0", protocol: 1 });
+        sendJson(res, 200, { status: "ok", version: "0.1.0", protocol: 2 });
         return;
       }
       if (req.headers.authorization !== `Bearer ${token}`) {
@@ -68,41 +68,36 @@ export async function startFakeHipsService(t, options) {
         });
         return;
       }
-      if (req.method === "GET" && url.pathname === "/v1/info") {
+      if (req.method === "GET" && url.pathname === "/v2/info") {
         sendJson(res, 200, {
           version: "0.1.0",
-          protocol: 1,
+          protocol: 2,
           home,
           defaultWorkspace: cwd,
           host: { status: "running", model: "mock" },
         });
         return;
       }
-      if (req.method === "GET" && url.pathname === `/v1/sessions/${sessionId}`) {
+      if (req.method === "GET" && url.pathname === `/v2/sessions/${sessionId}`) {
         sendJson(res, 200, {
           session,
           status: "idle",
           snapshot: {
-            session_id: sessionId,
-            active_turn: null,
-            pending_inputs: [],
             turns: [],
             blocked: null,
-            next_seq: 1,
           },
         });
         return;
       }
-      if (req.method === "POST" && url.pathname === `/v1/sessions/${sessionId}/messages`) {
+      if (req.method === "POST" && url.pathname === `/v2/sessions/${sessionId}/messages`) {
         state.messages.push(await readJson(req));
         sendJson(res, 202, {
           message_id: "m_fake",
           seq: 2,
-          accepted_at: new Date().toISOString(),
         });
         return;
       }
-      if (req.method === "GET" && url.pathname === `/v1/sessions/${sessionId}/events`) {
+      if (req.method === "GET" && url.pathname === `/v2/sessions/${sessionId}/events`) {
         const after = Number(url.searchParams.get("after") ?? "0");
         if (!String(req.headers.accept ?? "").includes("text/event-stream")) {
           sendJson(res, 200, { nextCursor: String(after), events: [] });
@@ -119,12 +114,12 @@ export async function startFakeHipsService(t, options) {
         }
         const now = new Date().toISOString();
         const send = (event) => {
-          res.write(`data: ${JSON.stringify({ v: 1, ts: now, ...event })}\n\n`);
+          res.write(`data: ${JSON.stringify({ ts: now, ...event })}\n\n`);
         };
         if (after < 4) {
           send({
+            seq: 2,
             type: "message.accepted",
-            cursor: "2",
             turn_id: null,
             data: {
               message_id: "m_fake",
@@ -135,20 +130,20 @@ export async function startFakeHipsService(t, options) {
             },
           });
           send({
+            seq: 3,
             type: "turn.started",
-            cursor: "3",
             turn_id: "t_fake",
-            data: { turn_id: "t_fake", trigger_message_id: "m_fake" },
+            data: { trigger_message_id: "m_fake" },
           });
           send({
+            seq: 4,
             type: "input.consumed",
-            cursor: "4",
             turn_id: "t_fake",
-            data: { message_id: "m_fake", turn_id: "t_fake", kind: "initial", step: null },
+            data: { message_id: "m_fake", kind: "initial", step: null },
           });
           send({
+            seq: null,
             type: "model.delta",
-            cursor: null,
             turn_id: "t_fake",
             data: { turn_id: "t_fake", step: 0, attempt: 1, text: "前半" },
           });
@@ -161,17 +156,16 @@ export async function startFakeHipsService(t, options) {
         }
         // Overlapping delta after reconnect must be ignored in favor of the committed text.
         send({
+          seq: null,
           type: "model.delta",
-          cursor: null,
           turn_id: "t_fake",
           data: { turn_id: "t_fake", step: 0, attempt: 1, text: "前半中间后半段" },
         });
         send({
+          seq: 5,
           type: "model.committed",
-          cursor: "5",
           turn_id: "t_fake",
           data: {
-            turn_id: "t_fake",
             step: 0,
             finish: "normal",
             usage: null,
@@ -180,13 +174,10 @@ export async function startFakeHipsService(t, options) {
           },
         });
         send({
+          seq: 6,
           type: "turn.ended",
-          cursor: "6",
           turn_id: "t_fake",
-          data: {
-            turn_id: "t_fake",
-            end: { status: "completed", reason: "complete", text: "前半中间后半段" },
-          },
+          data: { status: "completed", reason: "complete", text: "前半中间后半段" },
         });
         setTimeout(() => res.end(), 20);
         return;

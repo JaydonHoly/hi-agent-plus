@@ -157,7 +157,7 @@ test("run auto-starts the service, chat is interactive, sessions list and stop c
     discovery.baseUrl,
     discovery.discovery.token,
     "GET",
-    `/v1/sessions/${sessionId}`,
+    `/v2/sessions/${sessionId}`,
   );
   assert.equal(detail.body.session.workingDirectory, project);
   assert.equal(detail.body.snapshot.turns.length, 2);
@@ -272,46 +272,42 @@ test("run reconnects with the cursor and reconciles committed text after a dropp
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     if (req.method === "GET" && url.pathname === "/health") {
-      sendJson(res, 200, { status: "ok", version: "0.1.0", protocol: 1 });
+      sendJson(res, 200, { status: "ok", version: "0.1.0", protocol: 2 });
       return;
     }
     if (req.headers.authorization !== `Bearer ${token}`) {
       sendJson(res, 401, { error: { code: "unauthorized", message: "unauthorized", retryable: false } });
       return;
     }
-    if (req.method === "GET" && url.pathname === "/v1/info") {
+    if (req.method === "GET" && url.pathname === "/v2/info") {
       sendJson(res, 200, {
         version: "0.1.0",
-        protocol: 1,
+        protocol: 2,
         home,
         defaultWorkspace: cwd,
         host: { status: "running", model: "mock" },
       });
       return;
     }
-    if (req.method === "GET" && url.pathname === `/v1/sessions/${sessionId}`) {
+    if (req.method === "GET" && url.pathname === `/v2/sessions/${sessionId}`) {
       sendJson(res, 200, {
         session,
         status: "idle",
         snapshot: {
-          session_id: sessionId,
-          active_turn: null,
-          pending_inputs: [],
           turns: [],
           blocked: null,
-          next_seq: 1,
         },
       });
       return;
     }
-    if (req.method === "POST" && url.pathname === `/v1/sessions/${sessionId}/messages`) {
+    if (req.method === "POST" && url.pathname === `/v2/sessions/${sessionId}/messages`) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       state.messages.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      sendJson(res, 202, { message_id: "m_fake", seq: 2, accepted_at: new Date().toISOString() });
+      sendJson(res, 202, { message_id: "m_fake", seq: 2 });
       return;
     }
-    if (req.method === "GET" && url.pathname === `/v1/sessions/${sessionId}/events`) {
+    if (req.method === "GET" && url.pathname === `/v2/sessions/${sessionId}/events`) {
       const after = Number(url.searchParams.get("after") ?? "0");
       if (!String(req.headers.accept ?? "").includes("text/event-stream")) {
         sendJson(res, 200, { nextCursor: String(after), events: [] });
@@ -324,12 +320,12 @@ test("run reconnects with the cursor and reconciles committed text after a dropp
       });
       const now = new Date().toISOString();
       const send = (event) => {
-        res.write(`data: ${JSON.stringify({ v: 1, ts: now, ...event })}\n\n`);
+        res.write(`data: ${JSON.stringify({ ts: now, ...event })}\n\n`);
       };
       if (after < 4) {
         send({
+          seq: 2,
           type: "message.accepted",
-          cursor: "2",
           turn_id: null,
           data: {
             message_id: "m_fake",
@@ -340,20 +336,20 @@ test("run reconnects with the cursor and reconciles committed text after a dropp
           },
         });
         send({
+          seq: 3,
           type: "turn.started",
-          cursor: "3",
           turn_id: "t_fake",
-          data: { turn_id: "t_fake", trigger_message_id: "m_fake" },
+          data: { trigger_message_id: "m_fake" },
         });
         send({
+          seq: 4,
           type: "input.consumed",
-          cursor: "4",
           turn_id: "t_fake",
-          data: { message_id: "m_fake", turn_id: "t_fake", kind: "initial", step: null },
+          data: { message_id: "m_fake", kind: "initial", step: null },
         });
         send({
+          seq: null,
           type: "model.delta",
-          cursor: null,
           turn_id: "t_fake",
           data: { turn_id: "t_fake", step: 0, attempt: 1, text: "前半" },
         });
@@ -361,17 +357,16 @@ test("run reconnects with the cursor and reconciles committed text after a dropp
         return;
       }
       send({
+        seq: null,
         type: "model.delta",
-        cursor: null,
         turn_id: "t_fake",
         data: { turn_id: "t_fake", step: 0, attempt: 1, text: "中间后半段" },
       });
       send({
+        seq: 5,
         type: "model.committed",
-        cursor: "5",
         turn_id: "t_fake",
         data: {
-          turn_id: "t_fake",
           step: 0,
           finish: "normal",
           usage: null,
@@ -380,13 +375,10 @@ test("run reconnects with the cursor and reconciles committed text after a dropp
         },
       });
       send({
+        seq: 6,
         type: "turn.ended",
-        cursor: "6",
         turn_id: "t_fake",
-        data: {
-          turn_id: "t_fake",
-          end: { status: "completed", reason: "complete", text: "前半中间后半段" },
-        },
+        data: { status: "completed", reason: "complete", text: "前半中间后半段" },
       });
       setTimeout(() => res.end(), 20);
       return;
@@ -407,7 +399,7 @@ test("run reconnects with the cursor and reconciles committed text after a dropp
     path.join(home, "run", "service.json"),
     JSON.stringify({
       version: "0.1.0",
-      protocol: 1,
+      protocol: 2,
       pid: process.pid,
       port: address.port,
       token,
@@ -420,7 +412,7 @@ test("run reconnects with the cursor and reconciles committed text after a dropp
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.stdout, "前半中间后半段\n");
   assert.match(result.stderr, /事件流中断，按游标重连/);
-  assert.deepEqual(state.sseAfters, [1, 4]);
+  assert.deepEqual(state.sseAfters, [0, 4]);
   assert.equal(state.messages.length, 1);
   assert.equal(state.messages[0].text, "任务");
   assert.equal(state.messages[0].delivery, "steer");
@@ -436,7 +428,7 @@ test("run reconnects on a destroyed connection and ignores overlapping deltas", 
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.stdout, "前半中间后半段\n");
   assert.match(result.stderr, /事件流中断，按游标重连/);
-  assert.deepEqual(fake.state.sseAfters, [1, 4]);
+  assert.deepEqual(fake.state.sseAfters, [0, 4]);
   assert.equal(fake.state.messages.length, 1);
 });
 
@@ -522,7 +514,7 @@ test("service remembers its port, reports port conflicts, and accepts --port ove
     ready.baseUrl,
     ready.discovery.token,
     "POST",
-    "/v1/service/stop",
+    "/v2/service/stop",
     {},
   );
   assert.equal(stop.status, 202);
@@ -571,7 +563,7 @@ test("serve auto-initializes DeepSeek defaults, refuses a duplicate, and stops c
     ready.baseUrl,
     ready.discovery.token,
     "POST",
-    "/v1/service/stop",
+    "/v2/service/stop",
     {},
   );
   assert.equal(stop.status, 202);

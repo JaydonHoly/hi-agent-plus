@@ -219,13 +219,13 @@ export function buildWorkspaces(input: {
   return result;
 }
 
-export function lastTurnFromSnapshot(turns: Array<{ turn_id: string; status: string; ended_at?: string | null }> | undefined): LastTurnSummary | null {
+export function lastTurnFromSnapshot(turns: Array<{ turn_id: string; status: string }> | undefined): LastTurnSummary | null {
   if (!turns) return null;
   for (let index = turns.length - 1; index >= 0; index -= 1) {
     const turn = turns[index];
-    if (!turn || turn.status === "running" || !turn.ended_at) continue;
+    if (!turn || turn.status === "running") continue;
     if (turn.status === "completed" || turn.status === "canceled" || turn.status === "failed") {
-      return { turnId: turn.turn_id, status: turn.status, endedAt: turn.ended_at };
+      return { turnId: turn.turn_id, status: turn.status };
     }
   }
   return null;

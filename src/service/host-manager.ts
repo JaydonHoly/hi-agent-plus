@@ -1,19 +1,34 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import { AgentClient, resolveHostBinary } from "hibo";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { AgentClient } from "hibo";
 import { AppError } from "../shared/errors.js";
 import type { Logger } from "../shared/log.js";
 import { samePath, type HipsPaths } from "../shared/paths.js";
 
 interface HiboDiscovery {
-  version?: string;
-  protocol?: number;
   pid: number;
   port: number;
-  token: string;
   home: string;
   workspace?: string;
   started_at?: string;
+}
+
+function resolveHostBinary(explicit?: string): string {
+  if (explicit) return explicit;
+  if (process.env.HIBO_BINARY) return process.env.HIBO_BINARY;
+  const exeName = process.platform === "win32" ? "hibo.exe" : "hibo";
+  const packageName = `hibo-${process.platform}-${process.arch}`;
+  try {
+    const requireFromHere = createRequire(import.meta.url);
+    const packageJson = requireFromHere.resolve(`${packageName}/package.json`);
+    const candidate = path.join(path.dirname(packageJson), "bin", exeName);
+    if (fs.existsSync(candidate)) return candidate;
+  } catch {
+    // Fall back to PATH lookup when the optional platform package is absent.
+  }
+  return exeName;
 }
 
 export interface HostManagerOptions {
@@ -41,8 +56,6 @@ function parseDiscovery(text: string): HiboDiscovery | null {
     !Number.isInteger(item.port) ||
     item.port < 1 ||
     item.port > 65535 ||
-    typeof item.token !== "string" ||
-    item.token.length === 0 ||
     typeof item.pid !== "number" ||
     !Number.isInteger(item.pid) ||
     item.pid <= 0 ||
@@ -51,11 +64,8 @@ function parseDiscovery(text: string): HiboDiscovery | null {
     return null;
   }
   return {
-    version: typeof item.version === "string" ? item.version : undefined,
-    protocol: typeof item.protocol === "number" ? item.protocol : undefined,
     pid: item.pid,
     port: item.port,
-    token: item.token,
     home: item.home,
     workspace: typeof item.workspace === "string" ? item.workspace : undefined,
     started_at: typeof item.started_at === "string" ? item.started_at : undefined,
@@ -68,20 +78,6 @@ function isPidAlive(pid: number): boolean {
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 
@@ -147,13 +143,31 @@ export class HostManager {
     return this.client;
   }
 
-  connection(): { baseUrl: string; token: string; signal: AbortSignal } {
+  connection(): { baseUrl: string; signal: AbortSignal } {
     const client = this.currentClient();
     return {
       baseUrl: client.baseUrl,
-      token: client.token,
       signal: this.generationSignal(),
     };
+  }
+
+  async health(): Promise<void> {
+    const client = this.currentClient();
+    let response: Response;
+    try {
+      response = await fetch(`${client.baseUrl}/health`, {
+        signal: AbortSignal.timeout(this.probeTimeoutMs),
+      });
+    } catch (error) {
+      throw AppError.hostUnavailable(
+        `hibo Host 不可用: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!response.ok) {
+      await response.arrayBuffer().catch(() => undefined);
+      throw AppError.hostUnavailable(`hibo Host 健康检查失败 (${response.status})`);
+    }
+    await response.arrayBuffer().catch(() => undefined);
   }
 
   generationSignal(): AbortSignal {
@@ -206,7 +220,7 @@ export class HostManager {
     return parseDiscovery(text);
   }
 
-  private async probe(port: number, token: string): Promise<boolean> {
+  private async probe(port: number): Promise<boolean> {
     const baseUrl = `http://127.0.0.1:${port}`;
     try {
       const health = await fetch(`${baseUrl}/health`, {
@@ -214,12 +228,6 @@ export class HostManager {
       });
       if (!health.ok) return false;
       await health.arrayBuffer();
-      const info = await fetch(`${baseUrl}/v1/info`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(this.probeTimeoutMs),
-      });
-      if (!info.ok) return false;
-      await info.arrayBuffer();
       return true;
     } catch {
       return false;
@@ -234,7 +242,7 @@ export class HostManager {
       this.removeFile(this.paths.hiboApiFile);
       return;
     }
-    const alive = await this.probe(discovery.port, discovery.token);
+    const alive = await this.probe(discovery.port);
     if (!alive) {
       this.logger.info(`removing stale hibo discovery (pid ${discovery.pid})`);
       this.removeFile(this.paths.hiboApiFile);
@@ -323,18 +331,15 @@ export class HostManager {
       const discovery = this.readDiscovery();
       if (discovery && samePath(discovery.home, this.paths.home)) {
         try {
+          if (!(await this.probe(discovery.port))) throw new Error("health check failed");
           const candidate = await AgentClient.connect({
             baseUrl: `http://127.0.0.1:${discovery.port}`,
-            token: discovery.token,
           });
-          const info = await withTimeout(candidate.info(), this.probeTimeoutMs);
           if (child.exitCode !== null || this.child !== child) break;
           this.client = candidate;
           this.generation = new AbortController();
           this.state = "running";
-          this.logger.info(
-            `host ready: pid=${child.pid ?? "?"} port=${discovery.port} model=${String(info.model ?? "unknown")}`,
-          );
+          this.logger.info(`host ready: pid=${child.pid ?? "?"} port=${discovery.port}`);
           return;
         } catch (error) {
           lastError = error instanceof Error ? error.message : String(error);
@@ -379,7 +384,7 @@ export class HostManager {
     this.abortGeneration();
     this.state = "stopped";
     const discovery = this.readDiscovery();
-    if (!discovery || discovery.pid === child.pid || !(await this.probe(discovery.port, discovery.token))) {
+    if (!discovery || discovery.pid === child.pid || !(await this.probe(discovery.port))) {
       this.removeFile(this.paths.hiboApiFile);
     }
   }

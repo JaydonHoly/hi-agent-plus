@@ -1,7 +1,8 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import type { BootInfo } from "./types.ts";
-import "streamdown/styles.css";
+import "hibo-dialogue-ui/style.css";
+import "./styles/fonts.css";
 import "./styles/tailwind.css";
 import "./styles/tokens.css";
 import "./styles/base.css";

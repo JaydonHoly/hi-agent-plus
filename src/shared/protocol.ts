@@ -3,7 +3,7 @@ import type { AttachmentRecord, MessageReceipt, SessionSnapshot, TurnEvent } fro
 export type { AttachmentRecord, MessageReceipt, SessionSnapshot, TurnEvent };
 
 export const SERVICE_VERSION = "0.1.0";
-export const SERVICE_PROTOCOL = 1;
+export const SERVICE_PROTOCOL = 2;
 export const MAX_SESSION_TITLE_LENGTH = 200;
 export const MAX_WORKSPACE_NAME_LENGTH = 100;
 export const DEFAULT_WORKSPACE_ID = "default";
@@ -18,7 +18,6 @@ export type TurnOutcome = "completed" | "canceled" | "failed";
 export interface LastTurnSummary {
   turnId: string;
   status: TurnOutcome;
-  endedAt: string;
 }
 
 export interface WorkspaceMeta {
@@ -140,11 +139,7 @@ export interface DiscoverModelsResponse {
 
 export interface HostRunningInfo {
   status: "running";
-  version?: string;
-  protocol?: number;
   model?: string;
-  capabilities?: unknown;
-  [key: string]: unknown;
 }
 
 export interface HostUnavailableInfo {

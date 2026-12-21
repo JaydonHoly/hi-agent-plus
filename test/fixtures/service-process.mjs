@@ -50,7 +50,7 @@ export async function checkService(discovery) {
     });
     if (!health.ok) return null;
     await health.arrayBuffer();
-    const info = await fetch(`http://127.0.0.1:${discovery.port}/v1/info`, {
+    const info = await fetch(`http://127.0.0.1:${discovery.port}/v2/info`, {
       headers: { Authorization: `Bearer ${discovery.token}` },
       signal: AbortSignal.timeout(1000),
     });
@@ -109,7 +109,7 @@ export async function apiRequest(baseUrl, token, method, route, body) {
 export async function stopServiceGracefully(discovery) {
   if (!discovery) return;
   try {
-    await fetch(`http://127.0.0.1:${discovery.port}/v1/service/stop`, {
+    await fetch(`http://127.0.0.1:${discovery.port}/v2/service/stop`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${discovery.token}`,

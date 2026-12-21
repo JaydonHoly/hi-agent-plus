@@ -418,7 +418,7 @@ async function handleRequest(
   } catch {
     throw AppError.invalidRequest("路径编码不合法");
   }
-  if (segments[0] !== "v1") throw AppError.notFound("路由不存在");
+  if (segments[0] !== "v2") throw AppError.notFound("路由不存在");
   const isEventsResource =
     segments.length === 4 && segments[1] === "sessions" && segments[3] === "events";
   const isDirectoryResource =

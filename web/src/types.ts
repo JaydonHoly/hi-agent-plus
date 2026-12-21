@@ -10,7 +10,6 @@ export type TurnOutcome = "completed" | "canceled" | "failed";
 export interface LastTurnSummary {
   turnId: string;
   status: TurnOutcome;
-  endedAt: string;
 }
 
 export interface WorkspaceMeta {
@@ -53,15 +52,13 @@ export interface SessionSummary {
 export interface SnapshotTurn {
   turn_id: string;
   status: string;
-  steps?: number;
-  started_at?: string | null;
-  ended_at?: string | null;
-  final_text?: string | null;
+  text: string | null;
+  usage: { input_tokens: number; output_tokens: number } | null;
 }
 
 export interface SessionSnapshot {
-  turns?: SnapshotTurn[];
-  [key: string]: unknown;
+  turns: SnapshotTurn[];
+  blocked: BlockedInfo | null;
 }
 
 export interface SessionDetail {
@@ -71,10 +68,9 @@ export interface SessionDetail {
 }
 
 export interface TurnEvent {
-  v?: number;
+  seq: number | null;
   type: string;
   ts?: string;
-  cursor?: string | null;
   turn_id?: string | null;
   data?: Record<string, unknown>;
 }
@@ -86,17 +82,15 @@ export interface EventBatch {
 }
 
 export interface AttachmentRecord {
-  attachment_id: string;
+  id: string;
   name: string;
   media_type: string;
   size: number;
-  artifact?: string;
 }
 
 export interface MessageReceipt {
   message_id: string;
   seq: number;
-  accepted_at: string;
 }
 
 export type ModelProvider = "openai-compatible" | "anthropic";

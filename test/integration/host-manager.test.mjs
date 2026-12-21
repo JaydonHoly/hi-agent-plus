@@ -19,6 +19,12 @@ function makeManager(profile, overrides = {}) {
   });
 }
 
+async function assertHostHealthy(manager) {
+  const response = await fetch(`${manager.currentClient().baseUrl}/health`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: "ok" });
+}
+
 test("HostManager starts, restarts with a new generation, and stops cleanly", async (t) => {
   const profile = createTempProfile({ baseUrl: "http://127.0.0.1:1/v1" });
   t.after(() => profile.cleanup());
@@ -36,8 +42,7 @@ test("HostManager starts, restarts with a new generation, and stops cleanly", as
   const discovery1 = readJson(profile.paths.hiboApiFile);
   assert.equal(typeof discovery1.pid, "number");
   assert.equal(discovery1.home, profile.home);
-  const info1 = await manager.currentClient().info();
-  assert.equal(info1.model, "default");
+  await assertHostHealthy(manager);
   const signal1 = manager.generationSignal();
   assert.equal(signal1.aborted, false);
 
@@ -48,8 +53,7 @@ test("HostManager starts, restarts with a new generation, and stops cleanly", as
   const signal2 = manager.generationSignal();
   assert.notEqual(signal2, signal1);
   assert.equal(signal2.aborted, false);
-  const info2 = await manager.currentClient().info();
-  assert.equal(info2.model, "default");
+  await assertHostHealthy(manager);
 
   await manager.stop();
   assert.equal(manager.isRunning(), false);
@@ -82,17 +86,14 @@ test("HostManager replaces a live host from the same home and removes stale disc
   await waitFor(() => first.isRunning() === false, 5_000);
   const secondDiscovery = readJson(profile.paths.hiboApiFile);
   assert.notEqual(secondDiscovery.pid, firstPid);
-  assert.equal((await second.currentClient().info()).model, "default");
+  await assertHostHealthy(second);
   await second.stop();
 
   fs.writeFileSync(
     profile.paths.hiboApiFile,
     JSON.stringify({
-      version: "0.1.0",
-      protocol: 1,
       pid: 999999,
       port: 1,
-      token: "stale-token",
       home: profile.home,
       workspace: profile.paths.workspaceDir,
     }),
@@ -100,7 +101,7 @@ test("HostManager replaces a live host from the same home and removes stale disc
   await second.start();
   const fresh = readJson(profile.paths.hiboApiFile);
   assert.notEqual(fresh.pid, 999999);
-  assert.equal((await second.currentClient().info()).model, "default");
+  await assertHostHealthy(second);
 });
 
 test("stale discovery from a different home is removed, live foreign host is refused", async (t) => {
@@ -118,11 +119,8 @@ test("stale discovery from a different home is removed, live foreign host is ref
   fs.writeFileSync(
     profile.paths.hiboApiFile,
     JSON.stringify({
-      version: "0.1.0",
-      protocol: 1,
       pid: 999999,
       port: 1,
-      token: "stale-token",
       home: path.join(profile.dir, "moved-home"),
       workspace: profile.paths.workspaceDir,
     }),
@@ -133,13 +131,8 @@ test("stale discovery from a different home is removed, live foreign host is ref
   await manager.stop();
 
   const server = http.createServer((req, res) => {
-    if (req.url === "/health") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "ok" }));
-      return;
-    }
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ version: "0.1.0", protocol: 1, model: "foreign" }));
+    res.end(JSON.stringify({ status: "ok" }));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(
@@ -154,11 +147,8 @@ test("stale discovery from a different home is removed, live foreign host is ref
   fs.writeFileSync(
     profile.paths.hiboApiFile,
     JSON.stringify({
-      version: "0.1.0",
-      protocol: 1,
       pid: process.pid,
       port: address.port,
-      token: "foreign-token",
       home: path.join(profile.dir, "foreign-home"),
       workspace: profile.paths.workspaceDir,
     }),

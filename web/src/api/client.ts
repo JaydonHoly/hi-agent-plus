@@ -193,10 +193,10 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
 
   return {
     async getInfo() {
-      return request<ServiceInfo>("GET", "/v1/info");
+      return request<ServiceInfo>("GET", "/v2/info");
     },
     async listSessions() {
-      const body = await request<{ sessions?: SessionSummary[] }>("GET", "/v1/sessions");
+      const body = await request<{ sessions?: SessionSummary[] }>("GET", "/v2/sessions");
       return Array.isArray(body?.sessions) ? body.sessions : [];
     },
     async createSession(input) {
@@ -204,28 +204,28 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
       if (input.title !== undefined) payload.title = input.title;
       if (input.cwd !== undefined) payload.cwd = input.cwd;
       if (input.workspaceId !== undefined) payload.workspaceId = input.workspaceId;
-      const body = await request<{ session: SessionMeta }>("POST", "/v1/sessions", {
+      const body = await request<{ session: SessionMeta }>("POST", "/v2/sessions", {
         body: payload,
       });
       return body.session;
     },
     async getSession(id) {
-      return request<SessionDetail>("GET", `/v1/sessions/${encodeURIComponent(id)}`);
+      return request<SessionDetail>("GET", `/v2/sessions/${encodeURIComponent(id)}`);
     },
     async updateSession(id, patch) {
       const body = await request<{ session: SessionMeta }>(
         "PATCH",
-        `/v1/sessions/${encodeURIComponent(id)}`,
+        `/v2/sessions/${encodeURIComponent(id)}`,
         { body: patch },
       );
       return body.session;
     },
     async listWorkspaces() {
-      const body = await request<{ workspaces?: WorkspaceMeta[] }>("GET", "/v1/workspaces");
+      const body = await request<{ workspaces?: WorkspaceMeta[] }>("GET", "/v2/workspaces");
       return Array.isArray(body?.workspaces) ? body.workspaces : [];
     },
     async createWorkspace(input) {
-      const body = await request<{ workspace: WorkspaceMeta }>("POST", "/v1/workspaces", {
+      const body = await request<{ workspace: WorkspaceMeta }>("POST", "/v2/workspaces", {
         body: input,
       });
       return body.workspace;
@@ -233,45 +233,45 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
     async updateWorkspace(id, patch) {
       const body = await request<{ workspace: WorkspaceMeta }>(
         "PATCH",
-        `/v1/workspaces/${encodeURIComponent(id)}`,
+        `/v2/workspaces/${encodeURIComponent(id)}`,
         { body: patch },
       );
       return body.workspace;
     },
     async deleteWorkspace(id) {
-      await request<null>("DELETE", `/v1/workspaces/${encodeURIComponent(id)}`);
+      await request<null>("DELETE", `/v2/workspaces/${encodeURIComponent(id)}`);
     },
     async reorderWorkspaces(ids) {
       const body = await request<{ workspaces?: WorkspaceMeta[] }>(
         "PUT",
-        "/v1/workspaces/order",
+        "/v2/workspaces/order",
         { body: { ids } },
       );
       return Array.isArray(body?.workspaces) ? body.workspaces : [];
     },
     async listDirectories(path) {
       const query = path ? `?path=${encodeURIComponent(path)}` : "";
-      return request<DirectoryListing>("GET", `/v1/fs/directories${query}`);
+      return request<DirectoryListing>("GET", `/v2/fs/directories${query}`);
     },
     async deleteSession(id) {
-      await request<null>("DELETE", `/v1/sessions/${encodeURIComponent(id)}`);
+      await request<null>("DELETE", `/v2/sessions/${encodeURIComponent(id)}`);
     },
     async submitMessage(id, payload) {
       return request<MessageReceipt>(
         "POST",
-        `/v1/sessions/${encodeURIComponent(id)}/messages`,
+        `/v2/sessions/${encodeURIComponent(id)}/messages`,
         { body: payload },
       );
     },
     async cancelSession(id) {
-      return request<unknown>("POST", `/v1/sessions/${encodeURIComponent(id)}/cancel`, {
+      return request<unknown>("POST", `/v2/sessions/${encodeURIComponent(id)}/cancel`, {
         body: {},
       });
     },
     async resumeSession(id) {
       return request<{ sessionId?: string; accepted?: boolean }>(
         "POST",
-        `/v1/sessions/${encodeURIComponent(id)}/resume`,
+        `/v2/sessions/${encodeURIComponent(id)}/resume`,
         { body: {} },
       );
     },
@@ -281,7 +281,7 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
       if (eventsOptions.turnId) params.set("turnId", eventsOptions.turnId);
       return request<EventBatch>(
         "GET",
-        `/v1/sessions/${encodeURIComponent(id)}/events?${params.toString()}`,
+        `/v2/sessions/${encodeURIComponent(id)}/events?${params.toString()}`,
       );
     },
     async getEventsPage(id, pageOptions) {
@@ -290,13 +290,13 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
       if (pageOptions.before !== undefined) params.set("before", String(pageOptions.before));
       return request<EventBatch>(
         "GET",
-        `/v1/sessions/${encodeURIComponent(id)}/events?${params.toString()}`,
+        `/v2/sessions/${encodeURIComponent(id)}/events?${params.toString()}`,
       );
     },
     async uploadAttachment(file) {
       let response: Response;
       try {
-        response = await fetch(`${baseUrl}/v1/attachments`, {
+        response = await fetch(`${baseUrl}/v2/attachments`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${token}`,
@@ -316,7 +316,7 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
       let response: Response;
       try {
         response = await fetch(
-          `${baseUrl}/v1/attachments/content?artifact=${encodeURIComponent(artifact)}`,
+          `${baseUrl}/v2/attachments/content?artifact=${encodeURIComponent(artifact)}`,
           { headers: { Authorization: `Bearer ${token}` } },
         );
       } catch (error) {
@@ -326,32 +326,32 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
       return response.blob();
     },
     async openAttachment(artifact) {
-      await request<{ opened?: boolean }>("POST", "/v1/attachments/open", {
+      await request<{ opened?: boolean }>("POST", "/v2/attachments/open", {
         body: { artifact },
       });
     },
     async getModelConfig() {
       const body = await request<{ modelConfig: ModelConfigView }>(
         "GET",
-        "/v1/settings/model",
+        "/v2/settings/model",
       );
       return body.modelConfig;
     },
     async updateModelConfig(input) {
-      return request<UpdateModelConfigResponse>("PUT", "/v1/settings/model", {
+      return request<UpdateModelConfigResponse>("PUT", "/v2/settings/model", {
         body: input,
       });
     },
     async discoverModels(input) {
       const body = await request<{ models: ModelOption[] }>(
         "POST",
-        "/v1/settings/model/discover",
+        "/v2/settings/model/discover",
         { body: input },
       );
       return Array.isArray(body?.models) ? body.models : [];
     },
     async restartHost() {
-      return request<ServiceInfo>("POST", "/v1/host/restart", { body: {} });
+      return request<ServiceInfo>("POST", "/v2/host/restart", { body: {} });
     },
     async *eventsStream(id, streamOptions = {}) {
       const params = new URLSearchParams();
@@ -359,7 +359,7 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
       let response: Response;
       try {
         response = await fetch(
-          `${baseUrl}/v1/sessions/${encodeURIComponent(id)}/events?${params.toString()}`,
+          `${baseUrl}/v2/sessions/${encodeURIComponent(id)}/events?${params.toString()}`,
           {
             headers: {
               Authorization: `Bearer ${token}`,

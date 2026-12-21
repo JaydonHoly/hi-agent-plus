@@ -149,7 +149,7 @@ function oneLine(text: string, maxLength: number): string {
 }
 
 function isBusySnapshot(snapshot: SessionSnapshot): boolean {
-  return Boolean(snapshot.active_turn) || snapshot.pending_inputs.length > 0 || Boolean(snapshot.blocked);
+  return Boolean(snapshot.blocked) || snapshot.turns.some((turn) => turn.status === "running");
 }
 
 function workspaceLabel(workspace: WorkspaceMeta): string {
@@ -387,9 +387,8 @@ async function executeTurn(
         after: cursor,
         signal: options.signal,
       })) {
-        if (event.cursor) {
-          const parsed = Number.parseInt(event.cursor, 10);
-          if (Number.isFinite(parsed) && parsed > cursor) cursor = parsed;
+        if (typeof event.seq === "number" && Number.isFinite(event.seq) && event.seq > cursor) {
+          cursor = event.seq;
         }
         const data = event.data;
         if (event.type === "turn.started") {
@@ -473,12 +472,9 @@ async function executeTurn(
             return { outcome: "blocked", cursor };
           }
           case "turn.ended": {
-            const endRaw = data.end;
-            const end =
-              endRaw && typeof endRaw === "object" ? (endRaw as Record<string, unknown>) : {};
-            const status = typeof end.status === "string" ? end.status : "failed";
+            const status = typeof data.status === "string" ? data.status : "failed";
             if (status === "completed") {
-              const finalText = typeof end.text === "string" ? end.text : "";
+              const finalText = typeof data.text === "string" ? data.text : "";
               if (finalText && !printedAnyText) writeStdout(finalText);
               finishLine();
               return { outcome: "completed", cursor };
@@ -488,9 +484,9 @@ async function executeTurn(
               err("[已取消]\n");
               return { outcome: "canceled", cursor };
             }
-            const code = typeof end.code === "string" ? end.code : "error";
-            const message = typeof end.message === "string" ? end.message : "";
-            if (typeof end.text === "string" && end.text && !printedAnyText) writeStdout(end.text);
+            const code = typeof data.code === "string" ? data.code : "error";
+            const message = typeof data.message === "string" ? data.message : "";
+            if (typeof data.text === "string" && data.text && !printedAnyText) writeStdout(data.text);
             finishLine();
             err(`[失败] ${code}: ${message}\n`);
             return { outcome: "failed", cursor };
@@ -571,16 +567,6 @@ async function waitForIdle(
   }
 }
 
-async function syncCursor(
-  client: LocalServiceClient,
-  sessionId: string,
-  snapshot: SessionSnapshot,
-): Promise<number> {
-  const batch = await client.getEvents(sessionId, snapshot.next_seq);
-  const next = Number.parseInt(batch.nextCursor, 10);
-  return Number.isFinite(next) ? Math.max(snapshot.next_seq, next) : snapshot.next_seq;
-}
-
 async function readIdleCursorForExisting(
   client: LocalServiceClient,
   sessionId: string,
@@ -595,7 +581,7 @@ async function readIdleCursorForExisting(
   }
   return {
     session: detail.session,
-    cursor: await syncCursor(client, sessionId, detail.snapshot),
+    cursor: await client.getLatestCursor(sessionId),
   };
 }
 
@@ -708,9 +694,9 @@ export async function commandChat(home: string, args: string[]): Promise<number>
       if (!text) continue;
       if (text === "/exit" || text === "/quit") break;
       try {
-        const snapshot = await waitForIdle(client, session.id, 10_000);
+        await waitForIdle(client, session.id, 10_000);
         if (interruptedExit) break;
-        const cursor = await syncCursor(client, session.id, snapshot);
+        const cursor = await client.getLatestCursor(session.id);
         if (interruptedExit) break;
         const controller = new AbortController();
         activeController = controller;
@@ -979,9 +965,7 @@ export async function commandRestart(home: string, args: string[]): Promise<numb
   const client = await ensureService(home);
   const info: ServiceInfo = await client.restartHost();
   if (info.host.status === "running") {
-    out(
-      `hibo Host 已重启：模型 ${info.host.model ?? "unknown"}，版本 ${info.host.version ?? "unknown"}\n`,
-    );
+    out(`hibo Host 已重启${info.host.model ? `：模型 ${info.host.model}` : ""}\n`);
     return 0;
   }
   err(`hibo Host 重启后不可用: ${info.host.message}\n`);

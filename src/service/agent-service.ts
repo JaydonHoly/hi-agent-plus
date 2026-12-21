@@ -11,7 +11,6 @@ import {
   type Delivery,
   type EventBatch,
   type HostInfo,
-  type HostRunningInfo,
   type DiscoverModelsRequest,
   type LastTurnSummary,
   type ModelConfigView,
@@ -63,7 +62,7 @@ export interface SubmitMessageInput {
 }
 
 function isBusySnapshot(snapshot: SessionSnapshot): boolean {
-  return Boolean(snapshot.active_turn) || snapshot.pending_inputs.length > 0 || Boolean(snapshot.blocked);
+  return Boolean(snapshot.blocked) || snapshot.turns.some((turn) => turn.status === "running");
 }
 
 function hiboHttpError(status: number, text: string): AppError {
@@ -193,9 +192,8 @@ function statusOf(snapshot: SessionSnapshot | null): SessionStatus {
 function lastTurnOf(snapshot: SessionSnapshot): LastTurnSummary | null {
   for (let index = snapshot.turns.length - 1; index >= 0; index -= 1) {
     const turn = snapshot.turns[index];
-    if (!turn || turn.status === "running" || !turn.ended_at) continue;
-    const status = turn.status as TurnOutcome;
-    return { turnId: turn.turn_id, status, endedAt: turn.ended_at };
+    if (!turn || turn.status === "running") continue;
+    return { turnId: turn.turn_id, status: turn.status as TurnOutcome };
   }
   return null;
 }
@@ -204,8 +202,18 @@ export function applyWorkingDirectoryContext(text: string, workingDirectory: str
   return `[当前工作目录：${workingDirectory}]\n${text}`;
 }
 
+interface HistoryCache {
+  latestSeq: number;
+  complete: boolean;
+  events: Map<number, TurnEvent>;
+}
+
+// 会话事件分页缓存上限。超过后按最旧会话或最旧事件淘汰。
+const HISTORY_CACHE_MAX_SESSIONS = 8;
+const HISTORY_CACHE_MAX_EVENTS = 2000;
+
 export class AgentService {
-  private historyCache = new Map<string, { base: number; events: Map<number, TurnEvent> }>();
+  private historyCache = new Map<string, HistoryCache>();
 
   constructor(private readonly options: AgentServiceOptions) {}
 
@@ -277,7 +285,7 @@ export class AgentService {
 
   async updateModelConfig(input: UpdateModelConfigRequest): Promise<UpdateModelConfigResponse> {
     if (await this.hasActiveTurns()) {
-      throw AppError.busy("存在运行中的会话或待处理输入，稍后再修改模型配置");
+      throw AppError.busy("存在运行中或阻塞的会话，稍后再修改模型配置");
     }
     let modelConfig: ModelConfigView;
     try {
@@ -332,15 +340,15 @@ export class AgentService {
   }
 
   async hostInfo(): Promise<HostInfo> {
-    let client;
     try {
-      client = this.hostManager.currentClient();
-    } catch (error) {
-      return { status: "unavailable", message: (error as Error).message };
-    }
-    try {
-      const info = await client.info();
-      return { ...info, status: "running" } as HostRunningInfo;
+      await this.hostManager.health();
+      let model: string | undefined;
+      try {
+        model = readProfileModelConfig(this.options.paths.home).model;
+      } catch {
+        // Host health is still reportable when the model config cannot be read.
+      }
+      return model ? { status: "running", model } : { status: "running" };
     } catch (error) {
       const mapped = mapHiboError(error);
       return { status: "unavailable", message: mapped.message };
@@ -398,10 +406,9 @@ export class AgentService {
     const session = this.hostManager.currentClient().session(id);
     let receipt: MessageReceipt;
     try {
-      receipt = await session.submitMessage({
+      receipt = await session.send(text, {
         clientId: input.clientId,
-        text,
-        attachmentIds: input.attachmentIds,
+        attachments: input.attachmentIds,
         delivery: input.delivery,
       });
     } catch (error) {
@@ -434,7 +441,7 @@ export class AgentService {
     if (!meta) return;
     try {
       const session = this.hostManager.currentClient().session(id);
-      await session.deleteData();
+      await session.delete();
     } catch (error) {
       const mapped = mapHiboError(error);
       if (mapped.code !== "not_found") throw mapped;
@@ -445,13 +452,12 @@ export class AgentService {
 
   async eventsJson(id: string, after: number, turnId?: string): Promise<EventBatch> {
     this.store.require(id);
-    const result = await this.sdk((client) => {
-      const session = client.session(id);
-      return turnId
-        ? session.turnEvents(turnId, { after })
-        : session.eventsJson({ after });
-    });
-    return { nextCursor: result.next_cursor, events: result.events };
+    const events = await this.fetchHostEvents(id, after, turnId);
+    let lastSeq = after;
+    for (const event of events) {
+      if (typeof event.seq === "number" && event.seq > lastSeq) lastSeq = event.seq;
+    }
+    return { nextCursor: String(lastSeq), events };
   }
 
   async eventsPage(
@@ -459,83 +465,155 @@ export class AgentService {
     options: { before?: number; limit: number },
   ): Promise<EventBatch> {
     this.store.require(id);
-    let before = options.before;
-    if (before === undefined) {
-      const snapshot = await this.snapshot(id);
-      before = typeof snapshot.next_seq === "number" ? snapshot.next_seq + 1 : 1;
-    }
-    if (before <= 1) {
-      return { nextCursor: "0", events: [], hasMore: false };
-    }
-    const limit = options.limit;
-    const chunk = Math.max(limit * 4, 200);
-    const latestRequest = options.before === undefined;
-    let cache = this.historyCache.get(id);
-    if (latestRequest) {
-      const freshLower = Math.max(0, before - 1 - chunk);
-      const result = await this.sdk((client) =>
-        client.session(id).eventsJson({ after: freshLower }),
-      );
-      cache = { base: freshLower, events: new Map() };
-      for (const event of result.events) {
-        const cursor = Number(event.cursor);
-        if (Number.isFinite(cursor)) cache.events.set(cursor, event);
-      }
-      this.historyCache.set(id, cache);
-    } else if (!cache) {
-      cache = { base: before, events: new Map() };
-      this.historyCache.set(id, cache);
+    let cache = this.getHistoryCache(id);
+    let source: TurnEvent[] | null = null;
+    if (
+      !cache ||
+      (options.before !== undefined &&
+        (!cache.complete || options.before > cache.latestSeq + 1))
+    ) {
+      const fresh = await this.loadFreshHistoryCache(id);
+      cache = fresh.cache;
+      source = fresh.events;
+    } else if (options.before === undefined) {
+      await this.loadHistoryCache(id, cache, cache.latestSeq, false);
     }
 
-    for (let attempt = 0; attempt < 24; attempt += 1) {
-      const events = [...cache.events.values()]
-        .filter((event) => {
-          const cursor = Number(event.cursor);
-          return Number.isFinite(cursor) && cursor < before!;
-        })
-        .sort((left, right) => Number(left.cursor) - Number(right.cursor));
-      let start = Math.max(0, events.length - limit);
-      while (start > 0) {
-        const event = events[start];
-        if (!event) break;
-        if (event.type === "message.accepted") break;
-        if (event.type === "turn.started") {
-          const previous = events[start - 1];
-          if (previous?.type === "message.accepted") start -= 1;
-          break;
-        }
-        start -= 1;
-      }
-      const enough = events.length >= limit;
-      const safeBoundary =
-        start > 0 || cache.base === 0 || events[0]?.type === "message.accepted";
-      if (start > 0 || (enough && safeBoundary) || cache.base === 0) {
-        const page = events.slice(start);
-        return {
-          nextCursor: page.at(-1)?.cursor ?? "0",
-          events: page,
-          hasMore: start > 0 || cache.base > 0,
-        };
-      }
-      const fetchLower = Math.max(0, cache.base - chunk);
-      if (fetchLower === cache.base) {
-        const page = events.slice(start);
-        return {
-          nextCursor: page.at(-1)?.cursor ?? "0",
-          events: page,
-          hasMore: false,
-        };
-      }
-      const result = await this.sdk((client) =>
-        client.session(id).eventsJson({ after: fetchLower }),
-      );
-      for (const event of result.events) {
-        const cursor = Number(event.cursor);
-        if (Number.isFinite(cursor)) cache.events.set(cursor, event);
-      }
-      cache.base = fetchLower;
+    const fromCacheLatest = source === null && options.before === undefined;
+    let page = this.buildHistoryPage(source ?? [...cache.events.values()], options);
+    if (
+      fromCacheLatest &&
+      !cache.complete &&
+      page.start === 0 &&
+      page.events.length > 0 &&
+      page.events[0]?.type !== "message.accepted"
+    ) {
+      const fresh = await this.loadFreshHistoryCache(id);
+      cache = fresh.cache;
+      source = fresh.events;
+      page = this.buildHistoryPage(source, options);
     }
-    throw AppError.internal("会话历史分页超过最大窗口");
+    const hasMore = page.start > 0 || (fromCacheLatest && source === null && !cache.complete);
+    return { nextCursor: page.nextCursor, events: page.events, hasMore };
+  }
+
+  private buildHistoryPage(
+    allEvents: TurnEvent[],
+    options: { before?: number; limit: number },
+  ): { start: number; nextCursor: string; events: TurnEvent[] } {
+    const before = options.before;
+    const events = allEvents
+      .filter(
+        (event) =>
+          typeof event.seq === "number" &&
+          Number.isFinite(event.seq) &&
+          (before === undefined || event.seq < before),
+      )
+      .sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0));
+    let start = Math.max(0, events.length - options.limit);
+    while (start > 0) {
+      const event = events[start];
+      if (!event) break;
+      if (event.type === "message.accepted") break;
+      if (event.type === "turn.started") {
+        if (events[start - 1]?.type === "message.accepted") start -= 1;
+        break;
+      }
+      start -= 1;
+    }
+    const page = events.slice(start);
+    const lastSeq = page.at(-1)?.seq;
+    return {
+      start,
+      nextCursor: typeof lastSeq === "number" && Number.isFinite(lastSeq) ? String(lastSeq) : "0",
+      events: page,
+    };
+  }
+
+  private async loadFreshHistoryCache(
+    id: string,
+  ): Promise<{ cache: HistoryCache; events: TurnEvent[] }> {
+    const fresh: HistoryCache = { latestSeq: 0, complete: false, events: new Map() };
+    const events = await this.loadHistoryCache(id, fresh, 0, true);
+    this.putHistoryCache(id, fresh);
+    return { cache: fresh, events };
+  }
+
+  private getHistoryCache(id: string): HistoryCache | undefined {
+    const cache = this.historyCache.get(id);
+    if (!cache) return undefined;
+    this.historyCache.delete(id);
+    this.historyCache.set(id, cache);
+    return cache;
+  }
+
+  private putHistoryCache(id: string, cache: HistoryCache): void {
+    this.historyCache.delete(id);
+    this.historyCache.set(id, cache);
+    while (this.historyCache.size > HISTORY_CACHE_MAX_SESSIONS) {
+      const oldest = this.historyCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.historyCache.delete(oldest);
+    }
+  }
+
+  private pruneHistoryCache(cache: HistoryCache): void {
+    if (cache.events.size <= HISTORY_CACHE_MAX_EVENTS) return;
+    const seqs = [...cache.events.keys()].sort((left, right) => left - right);
+    const drop = cache.events.size - HISTORY_CACHE_MAX_EVENTS;
+    for (let index = 0; index < drop; index += 1) {
+      const seq = seqs[index];
+      if (seq !== undefined) cache.events.delete(seq);
+    }
+    cache.complete = false;
+  }
+
+  private async loadHistoryCache(
+    id: string,
+    cache: HistoryCache,
+    after: number,
+    full: boolean,
+  ): Promise<TurnEvent[]> {
+    const events = await this.fetchHostEvents(id, after);
+    for (const event of events) {
+      if (typeof event.seq !== "number" || !Number.isFinite(event.seq)) continue;
+      cache.events.set(event.seq, event);
+      if (event.seq > cache.latestSeq) cache.latestSeq = event.seq;
+    }
+    if (full) cache.complete = true;
+    this.pruneHistoryCache(cache);
+    return events;
+  }
+
+  private async fetchHostEvents(id: string, after: number, turnId?: string): Promise<TurnEvent[]> {
+    const connection = this.hostManager.connection();
+    const params = new URLSearchParams({ after: String(after) });
+    if (turnId) params.set("turn_id", turnId);
+    let response: Response;
+    try {
+      response = await fetch(
+        `${connection.baseUrl}/sessions/${encodeURIComponent(id)}/events?${params.toString()}`,
+        { headers: { Accept: "application/json" } },
+      );
+    } catch (error) {
+      throw mapHiboError(error);
+    }
+    if (!response.ok) {
+      const text = await response.text();
+      throw hiboHttpError(response.status, text);
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw AppError.internal("hibo 事件响应不是合法 JSON");
+    }
+    const events =
+      payload && typeof payload === "object"
+        ? (payload as { events?: unknown }).events
+        : undefined;
+    if (!Array.isArray(events)) throw AppError.internal("hibo 事件响应缺少 events");
+    return events as TurnEvent[];
   }
 
   async openEventStream(
@@ -545,16 +623,13 @@ export class AgentService {
     this.store.require(id);
     const connection = this.hostManager.connection();
     const combined = AbortSignal.any([options.signal, connection.signal]);
-    const route = options.turnId
-      ? `/v1/turns/${encodeURIComponent(options.turnId)}/events?after=${options.after}`
-      : `/v1/sessions/${encodeURIComponent(id)}/events?after=${options.after}`;
+    const params = new URLSearchParams({ after: String(options.after) });
+    if (options.turnId) params.set("turn_id", options.turnId);
+    const route = `/sessions/${encodeURIComponent(id)}/events?${params.toString()}`;
     let response: Response;
     try {
       response = await fetch(`${connection.baseUrl}${route}`, {
-        headers: {
-          Authorization: `Bearer ${connection.token}`,
-          Accept: "text/event-stream",
-        },
+        headers: { Accept: "text/event-stream" },
         signal: combined,
       });
     } catch (error) {

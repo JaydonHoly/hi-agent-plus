@@ -108,7 +108,7 @@ async function validateService(discovery: ServiceDiscovery, home: string): Promi
     });
     if (!health.ok) return null;
     await health.arrayBuffer();
-    const info = await fetch(`${baseUrl}/v1/info`, {
+    const info = await fetch(`${baseUrl}/v2/info`, {
       headers: { Authorization: `Bearer ${discovery.token}` },
       signal: AbortSignal.timeout(1_500),
     });
@@ -271,64 +271,66 @@ export class LocalServiceClient {
   }
 
   getInfo(): Promise<ServiceInfo> {
-    return this.request<ServiceInfo>("GET", "/v1/info");
+    return this.request<ServiceInfo>("GET", "/v2/info");
   }
 
   listSessions(): Promise<SessionListEnvelope> {
-    return this.request<SessionListEnvelope>("GET", "/v1/sessions");
+    return this.request<SessionListEnvelope>("GET", "/v2/sessions");
   }
 
   createSession(input: CreateSessionRequest): Promise<SessionEnvelope> {
-    return this.request<SessionEnvelope>("POST", "/v1/sessions", { body: input });
+    return this.request<SessionEnvelope>("POST", "/v2/sessions", { body: input });
   }
 
   getSession(id: string): Promise<SessionDetail> {
-    return this.request<SessionDetail>("GET", `/v1/sessions/${encodeURIComponent(id)}`);
+    return this.request<SessionDetail>("GET", `/v2/sessions/${encodeURIComponent(id)}`);
   }
 
   updateSession(id: string, input: UpdateSessionRequest): Promise<SessionEnvelope> {
-    return this.request<SessionEnvelope>("PATCH", `/v1/sessions/${encodeURIComponent(id)}`, {
+    return this.request<SessionEnvelope>("PATCH", `/v2/sessions/${encodeURIComponent(id)}`, {
       body: input,
     });
   }
 
   listWorkspaces(): Promise<WorkspaceListEnvelope> {
-    return this.request<WorkspaceListEnvelope>("GET", "/v1/workspaces");
+    return this.request<WorkspaceListEnvelope>("GET", "/v2/workspaces");
   }
 
   createWorkspace(input: CreateWorkspaceRequest): Promise<WorkspaceEnvelope> {
-    return this.request<WorkspaceEnvelope>("POST", "/v1/workspaces", { body: input });
+    return this.request<WorkspaceEnvelope>("POST", "/v2/workspaces", { body: input });
   }
 
   updateWorkspace(id: string, input: UpdateWorkspaceRequest): Promise<WorkspaceEnvelope> {
-    return this.request<WorkspaceEnvelope>("PATCH", `/v1/workspaces/${encodeURIComponent(id)}`, {
+    return this.request<WorkspaceEnvelope>("PATCH", `/v2/workspaces/${encodeURIComponent(id)}`, {
       body: input,
     });
   }
 
   deleteWorkspace(id: string): Promise<void> {
-    return this.request<void>("DELETE", `/v1/workspaces/${encodeURIComponent(id)}`);
+    return this.request<void>("DELETE", `/v2/workspaces/${encodeURIComponent(id)}`);
   }
 
   reorderWorkspaces(ids: string[]): Promise<WorkspaceListEnvelope> {
-    return this.request<WorkspaceListEnvelope>("PUT", "/v1/workspaces/order", { body: { ids } });
+    return this.request<WorkspaceListEnvelope>("PUT", "/v2/workspaces/order", { body: { ids } });
   }
 
-  getEvents(id: string, after = 0): Promise<EventBatch> {
-    return this.request<EventBatch>(
+  async getLatestCursor(id: string): Promise<number> {
+    const batch = await this.request<EventBatch>(
       "GET",
-      `/v1/sessions/${encodeURIComponent(id)}/events?after=${after}`,
+      `/v2/sessions/${encodeURIComponent(id)}/events?limit=1`,
     );
+    const next = Number.parseInt(batch.nextCursor ?? "0", 10);
+    return Number.isFinite(next) ? next : 0;
   }
 
   deleteSession(id: string): Promise<void> {
-    return this.request<void>("DELETE", `/v1/sessions/${encodeURIComponent(id)}`);
+    return this.request<void>("DELETE", `/v2/sessions/${encodeURIComponent(id)}`);
   }
 
   submitMessage(id: string, input: SubmitMessageRequest): Promise<MessageReceipt> {
     return this.request<MessageReceipt>(
       "POST",
-      `/v1/sessions/${encodeURIComponent(id)}/messages`,
+      `/v2/sessions/${encodeURIComponent(id)}/messages`,
       { body: input },
     );
   }
@@ -336,7 +338,7 @@ export class LocalServiceClient {
   cancelSession(id: string): Promise<CancelResponse> {
     return this.request<CancelResponse>(
       "POST",
-      `/v1/sessions/${encodeURIComponent(id)}/cancel`,
+      `/v2/sessions/${encodeURIComponent(id)}/cancel`,
       { body: {} },
     );
   }
@@ -344,13 +346,13 @@ export class LocalServiceClient {
   resumeSession(id: string): Promise<ResumeResponse> {
     return this.request<ResumeResponse>(
       "POST",
-      `/v1/sessions/${encodeURIComponent(id)}/resume`,
+      `/v2/sessions/${encodeURIComponent(id)}/resume`,
       { body: {} },
     );
   }
 
   restartHost(): Promise<ServiceInfo> {
-    return this.request<ServiceInfo>("POST", "/v1/host/restart", {
+    return this.request<ServiceInfo>("POST", "/v2/host/restart", {
       body: {},
       timeoutMs: 60_000,
     });
@@ -358,7 +360,7 @@ export class LocalServiceClient {
 
   async stopService(): Promise<void> {
     try {
-      await this.request<StopResponse>("POST", "/v1/service/stop", { body: {}, timeoutMs: 5_000 });
+      await this.request<StopResponse>("POST", "/v2/service/stop", { body: {}, timeoutMs: 5_000 });
     } catch (error) {
       if (!(error instanceof CliError) || !error.message.startsWith("无法连接本地服务")) {
         throw error;
@@ -389,7 +391,7 @@ export class LocalServiceClient {
     const params = new URLSearchParams();
     params.set("after", String(options.after ?? 0));
     if (options.turnId) params.set("turnId", options.turnId);
-    const url = `${this.baseUrl}/v1/sessions/${encodeURIComponent(id)}/events?${params.toString()}`;
+    const url = `${this.baseUrl}/v2/sessions/${encodeURIComponent(id)}/events?${params.toString()}`;
     let response: Response;
     try {
       response = await fetch(url, {

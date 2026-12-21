@@ -274,7 +274,7 @@ export function Composer({
           <InputGroupTextarea
             ref={textareaRef}
             rows={1}
-            className="min-h-6 max-h-[160px] px-4 pt-3.5 pb-1 text-[14px] leading-6"
+            className="min-h-6 max-h-[160px] px-4 pt-3.5 pb-1 text-[14px] font-normal leading-6 tracking-[0.005em] placeholder:font-light placeholder:text-muted-foreground/75"
             placeholder={placeholder}
             aria-label="消息输入框"
             value={value}
@@ -288,7 +288,7 @@ export function Composer({
               }
             }}
           />
-          <InputGroupAddon align="block-end" className="w-full gap-1 px-3 pb-2.5">
+          <InputGroupAddon align="block-end" className="w-full gap-1 px-3 pb-2.5 font-normal">
             <InputGroupButton
               aria-label="添加附件"
               className="size-8 rounded-full"
@@ -304,7 +304,7 @@ export function Composer({
               <Button
                 aria-expanded={modelMenuOpen}
                 aria-haspopup="menu"
-                className="h-7 max-w-[220px] gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground"
+                className="h-7 max-w-[220px] gap-1.5 rounded-full px-2.5 text-xs font-light tracking-tight text-muted-foreground"
                 disabled={switchingModel !== null || switchingThinking !== null}
                 onClick={toggleModelMenu}
                 size="sm"

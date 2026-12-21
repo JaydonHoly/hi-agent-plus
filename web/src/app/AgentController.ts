@@ -3,12 +3,14 @@ import {
   applyTranscriptEvent,
   clearStreamingState,
   createTranscript,
+  createTranscriptBatcher,
   getLastBlockedTurn,
   getTurnBlockedInfo,
   markBlockedTurnRunning,
-  type Transcript,
+  type TranscriptBatcher,
   type TranscriptEntry,
-} from "../core/transcript.ts";
+  type TranscriptModel as Transcript,
+} from "hibo-dialogue-ui";
 import {
   autoTitle,
   errorText,
@@ -109,9 +111,8 @@ type ConfirmOptions = Omit<ConfirmDialogState, "kind" | "id">;
 function firstEventCursor(events: TurnEvent[]): number | null {
   let first: number | null = null;
   for (const event of events) {
-    const cursor = Number(event.cursor);
-    if (!Number.isFinite(cursor)) continue;
-    if (first === null || cursor < first) first = cursor;
+    if (typeof event.seq !== "number" || !Number.isFinite(event.seq)) continue;
+    if (first === null || event.seq < first) first = event.seq;
   }
   return first;
 }
@@ -134,9 +135,8 @@ function maxCursor(start: number, batch: EventBatch): number {
   const next = Number(batch.nextCursor);
   if (Number.isFinite(next) && next > cursor) cursor = next;
   for (const event of batch.events ?? []) {
-    if (typeof event.cursor === "string" && event.cursor.length > 0) {
-      const value = Number(event.cursor);
-      if (Number.isFinite(value) && value > cursor) cursor = value;
+    if (typeof event.seq === "number" && Number.isFinite(event.seq) && event.seq > cursor) {
+      cursor = event.seq;
     }
   }
   return cursor;
@@ -193,6 +193,7 @@ export class AgentController {
   private modelConfigInFlight = false;
   private initializing = false;
   private disposed = false;
+  private transcriptBatcher: TranscriptBatcher | null = null;
   private visibilityHandler = (): void => {
     if (document.hidden) return;
     void this.refreshInfo();
@@ -240,6 +241,19 @@ export class AgentController {
       modelConfigError: null,
       modelSetupRequired: false,
     };
+    this.attachTranscriptBatcher(this.state.transcript);
+  }
+
+  private attachTranscriptBatcher(transcript: Transcript): void {
+    this.transcriptBatcher?.dispose();
+    this.transcriptBatcher = createTranscriptBatcher(transcript, () => {
+      if (this.disposed || this.state.transcript !== transcript) return;
+      this.set({ transcriptVersion: this.state.transcriptVersion + 1 });
+    });
+  }
+
+  private flushTranscript(): void {
+    this.transcriptBatcher?.flush();
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -344,9 +358,8 @@ export class AgentController {
     const marker = this.resumedTurns[sessionId];
     if (!marker) return false;
     const invalidated = events.some((event) => {
-      if (typeof event.cursor !== "string" || event.cursor.length === 0) return false;
-      const cursor = Number(event.cursor);
-      if (!Number.isFinite(cursor) || cursor <= marker.cursor) return false;
+      if (typeof event.seq !== "number" || !Number.isFinite(event.seq)) return false;
+      if (event.seq <= marker.cursor) return false;
       return event.type === "turn.blocked" || event.type === "turn.ended" || event.type === "turn.started";
     });
     if (invalidated) this.clearResumedMarker(sessionId);
@@ -409,6 +422,8 @@ export class AgentController {
     const workspace = this.state.workspaces.find(
       (item) => pathKey(item.path) === pathKey(fallbackCwd),
     );
+    const transcript = createTranscript();
+    this.attachTranscriptBatcher(transcript);
     const patch: Partial<AppState> = {
       active: {
         mode: "draft",
@@ -419,7 +434,7 @@ export class AgentController {
       activeMeta: null,
       sessionStatus: "idle",
       blockedInfo: null,
-      transcript: createTranscript(),
+      transcript,
       transcriptVersion: this.state.transcriptVersion + 1,
       cursor: 0,
       loadingSession: false,
@@ -515,14 +530,25 @@ export class AgentController {
   }
 
   private handleEvent(sessionId: string, event: TurnEvent): void {
-    const patch: Partial<AppState> = { transcriptVersion: this.state.transcriptVersion + 1 };
-    if (typeof event.cursor === "string" && event.cursor.length > 0) {
-      const value = Number(event.cursor);
-      if (Number.isFinite(value)) {
-        if (value <= this.state.cursor) return;
-        patch.cursor = value;
+    const persistentSeq =
+      typeof event.seq === "number" && Number.isFinite(event.seq) ? event.seq : null;
+    if (persistentSeq !== null && persistentSeq <= this.state.cursor) return;
+    if (event.type === "model.delta" || event.type === "tool.output.delta") {
+      if (this.transcriptBatcher) {
+        this.transcriptBatcher.push(event);
+        if (persistentSeq !== null) this.set({ cursor: persistentSeq });
+      } else {
+        applyTranscriptEvent(this.state.transcript, event);
+        this.set({
+          transcriptVersion: this.state.transcriptVersion + 1,
+          ...(persistentSeq !== null ? { cursor: persistentSeq } : {}),
+        });
       }
+      return;
     }
+    this.flushTranscript();
+    const patch: Partial<AppState> = { transcriptVersion: this.state.transcriptVersion + 1 };
+    if (persistentSeq !== null) patch.cursor = persistentSeq;
     applyTranscriptEvent(this.state.transcript, event);
     const isActive = this.state.active.mode === "session" && this.state.active.sessionId === sessionId;
     if (event.type === "turn.started") {
@@ -572,12 +598,10 @@ export class AgentController {
       this.clearAutoResume(sessionId);
       this.clearResumedMarker(sessionId);
       const data = event.data ?? {};
-      const end = data.end && typeof data.end === "object" ? (data.end as Record<string, unknown>) : {};
       const status =
-        end.status === "canceled" || end.status === "failed" ? end.status : "completed";
+        data.status === "canceled" || data.status === "failed" ? data.status : "completed";
       const turnId = typeof data.turn_id === "string" ? data.turn_id : event.turn_id ?? null;
-      const endedAt = event.ts ?? new Date().toISOString();
-      const lastTurn: LastTurnSummary | null = turnId ? { turnId, status, endedAt } : null;
+      const lastTurn: LastTurnSummary | null = turnId ? { turnId, status } : null;
       const merged = mergeSummaryFromEvent(this.state.sessions, sessionId, {
         status: "idle",
         lastTurn,
@@ -614,6 +638,8 @@ export class AgentController {
     this.pendingIdentity = null;
     this.oldestCursor = 0;
     saveActiveSession(this.storage, id);
+    const pendingTranscript = createTranscript();
+    this.attachTranscriptBatcher(pendingTranscript);
     this.set({
       active: {
         mode: "session",
@@ -625,7 +651,7 @@ export class AgentController {
       sessionStatus:
         summary.status === "blocked" && this.resumedTurns[id] ? "running" : summary.status,
       blockedInfo: null,
-      transcript: createTranscript(),
+      transcript: pendingTranscript,
       transcriptVersion: this.state.transcriptVersion + 1,
       cursor: 0,
       loadingSession: true,
@@ -690,6 +716,7 @@ export class AgentController {
       }
       const hostUnavailable = detail.status === "unknown";
       if (hostUnavailable) this.clearConnectionTimer();
+      this.attachTranscriptBatcher(transcript);
       this.set({
         active: {
           mode: "session",
@@ -1002,6 +1029,7 @@ export class AgentController {
     try {
       const batch = await this.api.getEvents(id, { after: this.state.cursor });
       if (this.disposed || epoch !== this.contextEpoch) return;
+      this.flushTranscript();
       clearStreamingState(this.state.transcript);
       for (const event of batch.events ?? []) applyTranscriptEvent(this.state.transcript, event);
       const cursor = maxCursor(this.state.cursor, batch);
@@ -1113,6 +1141,8 @@ export class AgentController {
           return;
         }
         saveActiveSession(this.storage, meta.id);
+        const transcript = createTranscript();
+        this.attachTranscriptBatcher(transcript);
         this.set({
           sessions,
           active: {
@@ -1124,7 +1154,7 @@ export class AgentController {
           activeMeta: meta,
           sessionStatus: "idle",
           blockedInfo: null,
-          transcript: createTranscript(),
+          transcript,
           transcriptVersion: this.state.transcriptVersion + 1,
           cursor: 0,
           loadingSession: false,
@@ -1246,7 +1276,7 @@ export class AgentController {
           if (this.disposed || epoch !== this.contextEpoch) return;
           this.updateAttachment(localId, {
             status: "ready",
-            attachmentId: record.attachment_id,
+            attachmentId: record.id,
             size: typeof record.size === "number" ? record.size : item.size,
           });
         })
@@ -1650,6 +1680,8 @@ export class AgentController {
     if (this.disposed) return;
     this.disposed = true;
     this.contextEpoch += 1;
+    this.transcriptBatcher?.dispose();
+    this.transcriptBatcher = null;
     this.stopStream();
     this.stopPolling();
     this.clearConnectionTimer();

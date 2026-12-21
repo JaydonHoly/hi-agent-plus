@@ -44,7 +44,7 @@ test("complete local agent flow: tools, shared memory, concurrency, cancel, rest
       body,
     );
 
-  const initialSessions = await api("GET", "/v1/sessions");
+  const initialSessions = await api("GET", "/v2/sessions");
   assert.equal(initialSessions.body.sessions.length, 1);
   const firstSessionId = initialSessions.body.sessions[0].session.id;
   assert.equal(initialSessions.body.sessions[0].status, "idle");
@@ -107,7 +107,7 @@ test("complete local agent flow: tools, shared memory, concurrency, cancel, rest
   const modelTexts = mock.requests.map((request) => JSON.stringify(request.messages ?? []));
   assert.ok(modelTexts.some((text) => text.includes(dirA.replaceAll("\\", "\\\\")) && text.includes("任务A")));
   assert.ok(modelTexts.some((text) => text.includes(dirB.replaceAll("\\", "\\\\")) && text.includes("任务B")));
-  const afterConcurrent = await api("GET", "/v1/sessions");
+  const afterConcurrent = await api("GET", "/v2/sessions");
   const sessionA = afterConcurrent.body.sessions.find(
     (item) => item.session.workingDirectory === dirA,
   );
@@ -122,7 +122,7 @@ test("complete local agent flow: tools, shared memory, concurrency, cancel, rest
   const slowPromise = runCli(home, ["run", "SLOW"], { cwd: workspace });
   let slowSession = null;
   await waitFor(async () => {
-    const list = await api("GET", "/v1/sessions");
+    const list = await api("GET", "/v2/sessions");
     const found = list.body.sessions.find((item) => item.session.title === "SLOW");
     if (found?.status === "running") {
       slowSession = found.session;
@@ -132,21 +132,21 @@ test("complete local agent flow: tools, shared memory, concurrency, cancel, rest
   }, 5_000, 40);
   assert.ok(slowSession);
   await delay(250);
-  const busyRestart = await api("POST", "/v1/host/restart", {});
+  const busyRestart = await api("POST", "/v2/host/restart", {});
   assert.equal(busyRestart.status, 409);
   assert.equal(busyRestart.body.error.code, "busy");
-  const cancelled = await api("POST", `/v1/sessions/${slowSession.id}/cancel`, {});
+  const cancelled = await api("POST", `/v2/sessions/${slowSession.id}/cancel`, {});
   assert.equal(cancelled.status, 202);
   const slowResult = await slowPromise;
   assert.equal(slowResult.code, 130, slowResult.stderr);
   assert.match(slowResult.stdout, /慢速回答开始/);
   assert.match(slowResult.stderr, /\[已取消\]/);
-  await waitFor(async () => (await api("GET", `/v1/sessions/${slowSession.id}`)).body.status === "idle", 5_000, 50);
-  const slowDetail = await api("GET", `/v1/sessions/${slowSession.id}`);
+  await waitFor(async () => (await api("GET", `/v2/sessions/${slowSession.id}`)).body.status === "idle", 5_000, 50);
+  const slowDetail = await api("GET", `/v2/sessions/${slowSession.id}`);
   assert.equal(slowDetail.body.snapshot.turns.at(-1).status, "canceled");
-  const slowEvents = await api("GET", `/v1/sessions/${slowSession.id}/events?after=0`);
+  const slowEvents = await api("GET", `/v2/sessions/${slowSession.id}/events?after=0`);
   assert.equal(slowEvents.body.events.at(-1).type, "turn.ended");
-  assert.equal(slowEvents.body.events.at(-1).data.end.status, "canceled");
+  assert.equal(slowEvents.body.events.at(-1).data.status, "canceled");
 
   // 6. Restart host, then continue an existing session with new hibo pid.
   const beforeRestart = readJson(profile.paths.hiboApiFile);
@@ -160,9 +160,9 @@ test("complete local agent flow: tools, shared memory, concurrency, cancel, rest
   });
   assert.equal(continued.code, 0, continued.stderr);
   assert.equal(continued.stdout, "回显：重启后继续\n");
-  const firstDetail = await api("GET", `/v1/sessions/${firstSessionId}`);
+  const firstDetail = await api("GET", `/v2/sessions/${firstSessionId}`);
   assert.equal(firstDetail.body.snapshot.turns.length, 2);
-  assert.equal(firstDetail.body.snapshot.turns[0].final_text, "回显：你好");
+  assert.equal(firstDetail.body.snapshot.turns[0].text, "回显：你好");
 
   // 7. Delete session removes metadata and hibo execution data, keeps shared memory.
   const rememberSession = afterConcurrent.body.sessions.find((item) =>
@@ -171,7 +171,7 @@ test("complete local agent flow: tools, shared memory, concurrency, cancel, rest
   assert.ok(rememberSession);
   const rememberId = rememberSession.session.id;
   assert.equal(
-    (await api("DELETE", `/v1/sessions/${rememberId}`)).status,
+    (await api("DELETE", `/v2/sessions/${rememberId}`)).status,
     204,
   );
   assert.equal(fs.existsSync(path.join(profile.paths.sessionMetaDir, `${rememberId}.json`)), false);
@@ -197,7 +197,7 @@ test("complete local agent flow: tools, shared memory, concurrency, cancel, rest
     JSON.stringify({ stderr: restartedRun.stderr }),
   );
   ready = await waitForService(home);
-  const persisted = await api("GET", `/v1/sessions/${firstSessionId}`);
+  const persisted = await api("GET", `/v2/sessions/${firstSessionId}`);
   assert.equal(persisted.body.snapshot.turns.length, 3);
   const recallAfterRestart = await runCli(home, ["run", "用户最喜欢什么颜色？"], { cwd: workspace });
   assert.equal(recallAfterRestart.code, 0, recallAfterRestart.stderr);
@@ -274,7 +274,7 @@ test("workspace and session tools work end to end with foreground --home and arc
 
   const archived = await runCli(home, ["session", "archive", sessionId]);
   assert.equal(archived.code, 0, archived.stderr);
-  const archivedList = await api("GET", "/v1/sessions");
+  const archivedList = await api("GET", "/v2/sessions");
   const archivedSummary = archivedList.body.sessions.find(
     (item) => item.session.id === sessionId,
   );
@@ -289,7 +289,7 @@ test("workspace and session tools work end to end with foreground --home and arc
     movedDir,
   ]);
   assert.equal(moved.code, 0, moved.stderr);
-  const movedDetail = await api("GET", `/v1/sessions/${sessionId}`);
+  const movedDetail = await api("GET", `/v2/sessions/${sessionId}`);
   assert.equal(movedDetail.body.session.workingDirectory, movedDir);
 
   const second = await runCli(home, [
@@ -306,9 +306,9 @@ test("workspace and session tools work end to end with foreground --home and arc
 
   const removed = await runCli(home, ["workspace", "delete", workspaceId]);
   assert.equal(removed.code, 0, removed.stderr);
-  assert.equal((await api("GET", `/v1/sessions/${sessionId}`)).status, 404);
-  assert.equal((await api("GET", `/v1/sessions/${secondId}`)).status, 404);
-  const workspaces = await api("GET", "/v1/workspaces");
+  assert.equal((await api("GET", `/v2/sessions/${sessionId}`)).status, 404);
+  assert.equal((await api("GET", `/v2/sessions/${secondId}`)).status, 404);
+  const workspaces = await api("GET", "/v2/workspaces");
   assert.equal(workspaces.body.workspaces.some((item) => item.id === workspaceId), false);
   assert.equal(workspaces.body.workspaces.some((item) => item.id === "default"), true);
 });
@@ -339,7 +339,7 @@ test("model settings update applies with host restart and keeps the saved api ke
   const api = (method, route, body) =>
     apiRequest(baseUrl, token, method, route, body);
 
-  const initial = await api("GET", "/v1/settings/model");
+  const initial = await api("GET", "/v2/settings/model");
   assert.equal(initial.status, 200);
   assert.equal(initial.body.modelConfig.provider, "openai-compatible");
   assert.equal(initial.body.modelConfig.model, "mock-model");
@@ -347,7 +347,7 @@ test("model settings update applies with host restart and keeps the saved api ke
   assert.doesNotMatch(JSON.stringify(initial.body), /test-key|api_key/);
 
   const beforePid = readJson(profile.paths.hiboApiFile).pid;
-  const updated = await api("PUT", "/v1/settings/model", {
+  const updated = await api("PUT", "/v2/settings/model", {
     provider: "openai-compatible",
     baseUrl: mock.baseUrl,
     model: "mock-model-next",
