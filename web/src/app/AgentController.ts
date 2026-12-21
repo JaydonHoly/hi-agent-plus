@@ -2,11 +2,14 @@ import { ApiError, createApi, type HipsApi } from "../api/client.ts";
 import {
   applyTranscriptEvent,
   clearStreamingState,
+  createTimelineStore,
   createTranscript,
   createTranscriptBatcher,
   getLastBlockedTurn,
   getTurnBlockedInfo,
+  hiboTranscriptToTimeline,
   markBlockedTurnRunning,
+  type TimelineStore,
   type TranscriptBatcher,
   type TranscriptEntry,
   type TranscriptModel as Transcript,
@@ -86,6 +89,7 @@ export interface AppState {
   blockedInfo: BlockedInfo | null;
   transcript: Transcript;
   transcriptVersion: number;
+  timelineStore: TimelineStore;
   cursor: number;
   loadingSession: boolean;
   loadingOlder: boolean;
@@ -196,6 +200,7 @@ export class AgentController {
   private initializing = false;
   private disposed = false;
   private transcriptBatcher: TranscriptBatcher | null = null;
+  private readonly timelineStore: TimelineStore;
   private visibilityHandler = (): void => {
     if (document.hidden) return;
     void this.refreshInfo();
@@ -209,6 +214,7 @@ export class AgentController {
     this.storage = options.storage;
     this.api =
       options.api ?? createApi({ token: options.boot.token, baseUrl: options.baseUrl });
+    this.timelineStore = createTimelineStore([], { batching: false });
     this.state = {
       ready: false,
       fatalError: null,
@@ -226,6 +232,7 @@ export class AgentController {
       blockedInfo: null,
       transcript: createTranscript(),
       transcriptVersion: 0,
+      timelineStore: this.timelineStore,
       cursor: 0,
       loadingSession: false,
       loadingOlder: false,
@@ -251,12 +258,18 @@ export class AgentController {
     this.transcriptBatcher?.dispose();
     this.transcriptBatcher = createTranscriptBatcher(transcript, () => {
       if (this.disposed || this.state.transcript !== transcript) return;
+      this.syncTimelineStore(transcript);
       this.set({ transcriptVersion: this.state.transcriptVersion + 1 });
     });
   }
 
   private flushTranscript(): void {
     this.transcriptBatcher?.flush();
+  }
+
+  private syncTimelineStore(transcript: Transcript = this.state.transcript): void {
+    if (this.disposed) return;
+    this.timelineStore.setEntries(hiboTranscriptToTimeline(transcript).entries);
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -450,6 +463,7 @@ export class AgentController {
     };
     if (options.focus !== false) patch.composerFocusSignal = this.state.composerFocusSignal + 1;
     this.set(patch);
+    this.syncTimelineStore(transcript);
   }
 
   setComposerText(text: string): void {
@@ -542,6 +556,7 @@ export class AgentController {
         if (persistentSeq !== null) this.set({ cursor: persistentSeq });
       } else {
         applyTranscriptEvent(this.state.transcript, event);
+        this.syncTimelineStore();
         this.set({
           transcriptVersion: this.state.transcriptVersion + 1,
           ...(persistentSeq !== null ? { cursor: persistentSeq } : {}),
@@ -622,6 +637,7 @@ export class AgentController {
         }
       }
     }
+    this.syncTimelineStore();
     this.set(patch);
   }
 
@@ -643,6 +659,7 @@ export class AgentController {
     saveActiveSession(this.storage, id);
     const pendingTranscript = createTranscript();
     this.attachTranscriptBatcher(pendingTranscript);
+    this.syncTimelineStore(pendingTranscript);
     this.set({
       active: {
         mode: "session",
@@ -720,6 +737,7 @@ export class AgentController {
       const hostUnavailable = detail.status === "unknown";
       if (hostUnavailable) this.clearConnectionTimer();
       this.attachTranscriptBatcher(transcript);
+      this.syncTimelineStore(transcript);
       this.set({
         active: {
           mode: "session",
@@ -841,6 +859,7 @@ export class AgentController {
       const prepend = older.entries.filter((entry) => !existing.has(entryKey(entry)));
       if (prepend.length > 0) {
         this.state.transcript.entries.unshift(...prepend);
+        this.syncTimelineStore();
       }
       const firstCursor = firstEventCursor(page.events ?? []);
       this.oldestCursor = firstCursor ?? this.oldestCursor;
@@ -1058,6 +1077,7 @@ export class AgentController {
           item.session.id === id ? { ...item, status } : item,
         );
       }
+      this.syncTimelineStore();
       this.set({
         activeMeta: detail.session,
         active: {
@@ -1146,6 +1166,7 @@ export class AgentController {
         saveActiveSession(this.storage, meta.id);
         const transcript = createTranscript();
         this.attachTranscriptBatcher(transcript);
+        this.syncTimelineStore(transcript);
         this.set({
           sessions,
           active: {
@@ -1238,6 +1259,7 @@ export class AgentController {
         return;
       }
       const activated = markBlockedTurnRunning(this.state.transcript, blockedTurn?.turnId ?? null);
+      if (activated) this.syncTimelineStore();
       this.set({
         sessions: merged.sessions,
         sessionStatus: "running",
@@ -1687,6 +1709,7 @@ export class AgentController {
     this.contextEpoch += 1;
     this.transcriptBatcher?.dispose();
     this.transcriptBatcher = null;
+    this.timelineStore.dispose();
     this.stopStream();
     this.stopPolling();
     this.clearConnectionTimer();

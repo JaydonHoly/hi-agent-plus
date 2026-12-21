@@ -5,7 +5,14 @@ import { pathKey } from "./core/format.ts";
 import type { BootInfo } from "./types.ts";
 import { FolderIcon, MessageSquareIcon, SparklesIcon } from "lucide-react";
 import { Sidebar } from "./components/Sidebar/Sidebar.tsx";
-import { Composer, Conversation, type ComposerMenuGroup } from "hibo-dialogue-ui";
+import {
+  Composer,
+  EmptyState,
+  TimelineChat,
+  TimelineProvider,
+  createTimelineStore,
+  type ComposerMenuGroup,
+} from "hibo-dialogue-ui";
 import { THINKING_OPTIONS } from "./core/model-presets.ts";
 import { DialogHost } from "./components/Overlays/DialogHost.tsx";
 import { ToastHost } from "./components/Overlays/ToastHost.tsx";
@@ -38,6 +45,8 @@ function browserStorage(): StorageLike {
   };
 }
 
+const EMPTY_TIMELINE_STORE = createTimelineStore([], { batching: false });
+
 const EMPTY_STATE: AppState = {
   ready: false,
   fatalError: null,
@@ -55,6 +64,7 @@ const EMPTY_STATE: AppState = {
   blockedInfo: null,
   transcript: { entries: [] },
   transcriptVersion: 0,
+  timelineStore: EMPTY_TIMELINE_STORE,
   cursor: 0,
   loadingSession: false,
   loadingOlder: false,
@@ -253,7 +263,6 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       : state.active.cwd;
   const title = state.active.mode === "session" ? state.activeMeta?.title ?? "" : "";
   const status = state.active.mode === "session" ? state.sessionStatus : "idle";
-  const contextKey = `${state.active.mode}:${state.active.sessionId ?? cwd}`;
   const activePathKey = state.active.mode === "session" ? pathKey(state.activeMeta?.workingDirectory ?? cwd) : cwd ? pathKey(cwd) : null;
 
   return (
@@ -278,79 +287,94 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
           onOpenSettings={actions.openSettings}
         />
         <main className="main">
-          <Conversation
-            contextKey={contextKey}
-            title={title}
-            status={status}
-            transcript={state.transcript}
-            transcriptVersion={state.transcriptVersion}
-            loading={state.loadingSession}
-            loadingOlder={state.loadingOlder}
-            historyError={state.historyError}
-            hasMoreHistory={state.hasMoreHistory}
-            blockedInfo={state.blockedInfo}
-            onCancel={actions.cancel}
-            onResume={actions.resume}
-            onLoadOlder={actions.loadOlderHistory}
-            onOpenAttachment={actions.openAttachment}
+          <TimelineProvider
+            locale="zh-CN"
+            theme="light"
             loadAttachment={actions.loadAttachment}
-          />
-          <div className="shrink-0 px-4 pb-4">
-            <Composer
-              value={state.composerText}
-              onChange={actions.setComposerText}
-              onSend={actions.send}
-              onStop={actions.stop}
-              onAttachFiles={actions.attachFiles}
-              onRemoveAttachment={actions.removeAttachment}
-              attachments={state.attachments.map((item) => ({
-                id: item.localId,
-                name: item.name,
-                size: item.size,
-                mediaType: item.mediaType,
-                artifact: item.attachmentId,
-                uploading: item.status === "uploading",
-                error: item.status === "error" ? item.error ?? "上传失败" : null,
-              }))}
-              loadAttachment={actions.loadAttachment}
-              onOpenAttachment={actions.openAttachment}
-              mentionGroups={composerMentionGroups}
-              commandGroups={
-                composerCommandGroups.length > 0 ? composerCommandGroups : undefined
-              }
-              model={state.modelConfig?.model ?? null}
-              modelConfigured={!state.modelSetupRequired && Boolean(state.modelConfig?.model)}
-              onDiscoverModels={() => {
-                const config = state.modelConfig;
-                if (!config) {
-                  return Promise.resolve({
-                    ok: false,
-                    models: [],
-                    error: "模型尚未配置",
-                  });
-                }
-                return actions.discoverModels({
-                  provider: config.provider,
-                  baseUrl: config.baseUrl,
-                });
-              }}
-              onSwitchModel={actions.switchModel}
-              thinking={state.modelConfig?.thinking ?? "off"}
-              thinkingOptions={THINKING_OPTIONS}
-              onSwitchThinking={(thinking) =>
-                actions.switchThinking(
-                  thinking as Parameters<typeof actions.switchThinking>[0],
-                )
-              }
-              onOpenSettings={actions.openSettings}
-              running={state.active.mode === "session" && state.sessionStatus === "running"}
-              blocked={state.active.mode === "session" && state.sessionStatus === "blocked"}
-              hostAvailable={state.hostAvailable}
-              submitting={state.submitting}
-              loadingSession={state.loadingSession}
-              focusSignal={state.composerFocusSignal}
+            onOpenAttachment={actions.openAttachment}
+            slots={{
+              empty: <EmptyState title="今天想做什么？" />,
+              composer: (
+                <Composer
+                  value={state.composerText}
+                  onChange={actions.setComposerText}
+                  onSend={actions.send}
+                  onStop={actions.stop}
+                  onAttachFiles={actions.attachFiles}
+                  onRemoveAttachment={actions.removeAttachment}
+                  attachments={state.attachments.map((item) => ({
+                    id: item.localId,
+                    name: item.name,
+                    size: item.size,
+                    mediaType: item.mediaType,
+                    artifact: item.attachmentId,
+                    uploading: item.status === "uploading",
+                    error: item.status === "error" ? item.error ?? "上传失败" : null,
+                  }))}
+                  loadAttachment={actions.loadAttachment}
+                  onOpenAttachment={actions.openAttachment}
+                  mentionGroups={composerMentionGroups}
+                  commandGroups={
+                    composerCommandGroups.length > 0 ? composerCommandGroups : undefined
+                  }
+                  model={state.modelConfig?.model ?? null}
+                  modelConfigured={
+                    !state.modelSetupRequired && Boolean(state.modelConfig?.model)
+                  }
+                  onDiscoverModels={() => {
+                    const config = state.modelConfig;
+                    if (!config) {
+                      return Promise.resolve({
+                        ok: false,
+                        models: [],
+                        error: "模型尚未配置",
+                      });
+                    }
+                    return actions.discoverModels({
+                      provider: config.provider,
+                      baseUrl: config.baseUrl,
+                    });
+                  }}
+                  onSwitchModel={actions.switchModel}
+                  thinking={state.modelConfig?.thinking ?? "off"}
+                  thinkingOptions={THINKING_OPTIONS}
+                  onSwitchThinking={(thinking) =>
+                    actions.switchThinking(
+                      thinking as Parameters<typeof actions.switchThinking>[0],
+                    )
+                  }
+                  onOpenSettings={actions.openSettings}
+                  running={
+                    state.active.mode === "session" &&
+                    state.sessionStatus === "running"
+                  }
+                  blocked={
+                    state.active.mode === "session" &&
+                    state.sessionStatus === "blocked"
+                  }
+                  hostAvailable={state.hostAvailable}
+                  submitting={state.submitting}
+                  loadingSession={state.loadingSession}
+                  focusSignal={state.composerFocusSignal}
+                />
+              ),
+            }}
+          >
+            <TimelineChat
+              store={state.timelineStore}
+              title={title}
+              status={status}
+              blockedInfo={state.blockedInfo}
+              loading={state.loadingSession}
+              loadingOlder={state.loadingOlder}
+              historyError={state.historyError}
+              hasMoreHistory={state.hasMoreHistory}
+              onLoadOlder={actions.loadOlderHistory}
+              onCancel={actions.cancel}
+              onResume={actions.resume}
+              className="flex-1"
             />
-          </div>
+          </TimelineProvider>
         </main>
       </div>
       <ToastHost toasts={state.toasts} onDismiss={actions.dismissToast} />
