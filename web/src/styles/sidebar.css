@@ -534,6 +534,7 @@
   color: var(--ink-muted);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  pointer-events: none;
   transition: opacity 0.15s ease;
 }
 
