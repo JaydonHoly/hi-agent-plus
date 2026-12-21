@@ -1114,6 +1114,58 @@ export class AgentController {
     }
   }
 
+  private activeSessionId(): string | null {
+    return this.state.active.mode === "session" ? this.state.active.sessionId : null;
+  }
+
+  async resolveDeliverableUrl(filePath: string): Promise<string> {
+    const sessionId = this.activeSessionId();
+    if (!sessionId || !filePath.trim()) return "";
+    try {
+      const preview = await this.api.createFilePreview(sessionId, filePath);
+      return preview.url;
+    } catch {
+      return "";
+    }
+  }
+
+  async resolveFileLink(
+    href: string,
+  ): Promise<{ url: string; title?: string; path?: string } | null> {
+    const sessionId = this.activeSessionId();
+    if (!sessionId) return null;
+    let target = href.trim();
+    if (!target) return null;
+    if (/^preview:\/\//i.test(target)) {
+      target = target.slice("preview://".length);
+    } else if (/^file:\/\//i.test(target)) {
+      try {
+        target = decodeURIComponent(new URL(target).pathname).replace(/^\/([A-Za-z]:)/, "$1");
+      } catch {
+        return null;
+      }
+    } else if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+      return null;
+    }
+    target = target.replace(/[?#].*$/, "");
+    try {
+      target = decodeURIComponent(target);
+    } catch {
+      // Keep the original link when URI decoding fails.
+    }
+    if (!target.trim()) return null;
+    try {
+      const preview = await this.api.createFilePreview(sessionId, target);
+      return { url: preview.url, title: preview.name, path: preview.path };
+    } catch {
+      return null;
+    }
+  }
+
+  showFileLinkError(href: string): void {
+    this.showToast(`无法打开文件链接：${href}`, "error");
+  }
+
   private clientIdFor(sessionId: string, text: string, attachmentIds: string[]): string {
     const key = `${sessionId}\u0000${text}\u0000${attachmentIds.join(",")}`;
     if (this.pendingIdentity?.key === key) return this.pendingIdentity.clientId;

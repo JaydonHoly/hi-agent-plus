@@ -398,6 +398,19 @@ async function handleRequest(
     return;
   }
 
+  if (method === "GET" && pathname === "/v2/preview") {
+    const ticket = url.searchParams.get("ticket") ?? "";
+    const file = options.agentService.readPreviewFile(ticket);
+    res.writeHead(200, {
+      "Content-Type": file.contentType,
+      "Content-Length": file.bytes.length,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(file.bytes);
+    return;
+  }
+
   if (!authorized(req.headers.authorization, options.token)) {
     throw AppError.unauthorized();
   }
@@ -743,6 +756,16 @@ async function handleRequest(
         const body = await parseJsonObject(req, { allowEmpty: true });
         rejectUnknownKeys(body, []);
         sendJson(res, 202, await options.agentService.resumeSession(id));
+        return;
+      }
+      if (action === "preview-url") {
+        if (method !== "POST") throw AppError.methodNotAllowed("只支持 POST");
+        const body = await parseJsonObject(req);
+        rejectUnknownKeys(body, ["path"]);
+        if (typeof body.path !== "string" || !body.path.trim()) {
+          throw AppError.invalidRequest("path 必须是非空字符串");
+        }
+        sendJson(res, 200, options.agentService.createFilePreview(id, body.path));
         return;
       }
       if (action === "events") {

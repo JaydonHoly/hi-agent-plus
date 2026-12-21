@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AttachmentRecord, MessageReceipt, SessionSnapshot, TurnEvent } from "hibo";
@@ -42,6 +43,13 @@ import {
   readAttachmentContent,
   type AttachmentContent,
 } from "./attachment-files.js";
+import {
+  buildPreviewInfo,
+  readSessionFile,
+  verifyPreviewTicket,
+  type PreviewFileContent,
+  type PreviewFileInfo,
+} from "./preview-files.js";
 import type { CreateSessionInput, SessionMetaStore } from "./session-meta.js";
 import type {
   CreateWorkspaceInput,
@@ -217,6 +225,7 @@ const HISTORY_CACHE_MAX_EVENTS = 2000;
 
 export class AgentService {
   private historyCache = new Map<string, HistoryCache>();
+  private readonly previewSecret = crypto.randomBytes(32);
 
   constructor(private readonly options: AgentServiceOptions) {}
 
@@ -714,6 +723,18 @@ export class AgentService {
 
   openAttachment(artifact: string): Promise<void> {
     return openAttachmentWithSystemProgram(this.options.paths, artifact);
+  }
+
+  createFilePreview(sessionId: string, filePath: string): PreviewFileInfo {
+    const meta = this.store.require(sessionId);
+    const content = readSessionFile(meta.workingDirectory, filePath);
+    return buildPreviewInfo(this.previewSecret, sessionId, content);
+  }
+
+  readPreviewFile(ticket: string): PreviewFileContent {
+    const verified = verifyPreviewTicket(this.previewSecret, ticket);
+    const meta = this.store.require(verified.sessionId);
+    return readSessionFile(meta.workingDirectory, verified.path);
   }
 
   async hasActiveTurns(): Promise<boolean> {

@@ -206,4 +206,10 @@ export interface BlockedInfo {
   retryable: boolean;
 }
 
+export interface FilePreviewInfo {
+  url: string;
+  path: string;
+  name: string;
+}
+
 export type ConnectionStatus = "connected" | "disconnected" | "restored";

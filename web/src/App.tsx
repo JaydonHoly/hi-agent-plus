@@ -222,6 +222,10 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
       switchModel: (model: string) => controller.switchModel(model),
       switchThinking: (thinking: Parameters<AgentController["switchThinking"]>[0]) =>
         controller.switchThinking(thinking),
+      resolveDeliverableUrl: (filePath: string) =>
+        controller.resolveDeliverableUrl(filePath),
+      resolveFileLink: (href: string) => controller.resolveFileLink(href),
+      fileLinkError: (href: string) => controller.showFileLinkError(href),
     };
   }, [controller]);
 
@@ -290,6 +294,24 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
             theme="light"
             loadAttachment={actions.loadAttachment}
             onOpenAttachment={actions.openAttachment}
+            fileBrowser={{
+              enabled: true,
+              resolveUrl: (file) =>
+                file.path
+                  ? actions.resolveDeliverableUrl(file.path)
+                  : Promise.resolve(""),
+              resolveLink: (href) => actions.resolveFileLink(href),
+              onOpenExternal: (url) => {
+                if (typeof window !== "undefined") {
+                  window.open(
+                    new URL(url, window.location.origin).toString(),
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                }
+              },
+              onUnresolvedLink: (href) => actions.fileLinkError(href),
+            }}
             slots={{
               empty: <EmptyState title="今天想做什么？" />,
               composer: (

@@ -4,6 +4,7 @@ import type {
   DirectoryListing,
   EventBatch,
   DiscoverModelsRequest,
+  FilePreviewInfo,
   MessageReceipt,
   ModelConfigView,
   ModelOption,
@@ -109,6 +110,7 @@ export interface HipsApi {
   uploadAttachment(file: File): Promise<AttachmentRecord>;
   getAttachmentContent(artifact: string): Promise<Blob>;
   openAttachment(artifact: string): Promise<void>;
+  createFilePreview(sessionId: string, path: string): Promise<FilePreviewInfo>;
   getModelConfig(): Promise<ModelConfigView>;
   listSkills(): Promise<SkillSummary[]>;
   updateModelConfig(input: UpdateModelConfigRequest): Promise<UpdateModelConfigResponse>;
@@ -331,6 +333,13 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
       await request<{ opened?: boolean }>("POST", "/v2/attachments/open", {
         body: { artifact },
       });
+    },
+    async createFilePreview(sessionId, path) {
+      return request<FilePreviewInfo>(
+        "POST",
+        `/v2/sessions/${encodeURIComponent(sessionId)}/preview-url`,
+        { body: { path } },
+      );
     },
     async getModelConfig() {
       const body = await request<{ modelConfig: ModelConfigView }>(
