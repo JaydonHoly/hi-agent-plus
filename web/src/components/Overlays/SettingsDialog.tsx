@@ -74,10 +74,12 @@ export function SettingsDialog({
   const [connectivityError, setConnectivityError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     };
   }, []);
 
@@ -305,6 +307,13 @@ export function SettingsDialog({
       setShowKey(false);
       setClearKey(false);
       setNotice({ kind: "success", text: "已保存并应用" });
+      if (onboarding) {
+        if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = window.setTimeout(() => {
+          closeTimerRef.current = null;
+          onClose();
+        }, 600);
+      }
     } else {
       setNotice({ kind: "error", text: result.error ?? "保存失败" });
     }
