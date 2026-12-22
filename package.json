@@ -23,7 +23,7 @@
     "cmdk": "^1.1.1",
     "cn": "^0.5.2",
     "hibo": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo/-/hibo-0.3.0.tgz",
-    "hibo-dialogue-ui": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-dialogue-ui/-/hibo-dialogue-ui-2.9.1.tgz",
+    "hibo-dialogue-ui": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-dialogue-ui/-/hibo-dialogue-ui-2.9.2.tgz",
     "lucide-react": "^1.94.0",
     "nanoid": "^6.0.2",
     "react": "^19.3.1",
