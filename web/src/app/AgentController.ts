@@ -102,6 +102,21 @@ export interface AppState {
 }
 
 const HISTORY_PAGE_SIZE = 60;
+const SESSION_CACHE_MAX = 5;
+const MAX_CACHED_EVENTS = 1500;
+
+type TimelineModelSnapshot = ReturnType<TimelineStore["getSnapshot"]>["model"];
+
+interface CachedSessionState {
+  events: TurnEvent[];
+  model: TimelineModelSnapshot;
+  cursor: number;
+  oldestCursor: number;
+  hasMoreHistory: boolean;
+  status: SessionStatus;
+  activeMeta: SessionMeta | null;
+  blockedInfo: BlockedInfo | null;
+}
 
 type PromptOptions = Omit<PromptDialogState, "kind" | "id">;
 type ConfirmOptions = Omit<ConfirmDialogState, "kind" | "id">;
@@ -196,6 +211,9 @@ export class AgentController {
   private readonly timelineStore: TimelineStore;
   private readonly hiboAdapter: HiboAdapter;
   private readonly deliverableIconCache = new Map<string, Promise<string | null>>();
+  private readonly sessionCache = new Map<string, CachedSessionState>();
+  private activeSessionEvents: TurnEvent[] = [];
+  private activeSessionCacheable = true;
   private visibilityHandler = (): void => {
     if (document.hidden) return;
     void this.refreshInfo();
@@ -446,9 +464,13 @@ export class AgentController {
   }
 
   startNewDraft(cwd: string, options: { focus?: boolean } = {}): void {
+    this.hiboAdapter.flush();
+    this.cacheCurrentSession();
     this.contextEpoch += 1;
     this.stopStream();
     this.pendingIdentity = null;
+    this.activeSessionEvents = [];
+    this.activeSessionCacheable = true;
     saveActiveSession(this.storage, null);
     const fallbackCwd = cwd || this.defaultCwd();
     const workspace = this.state.workspaces.find(
@@ -562,6 +584,7 @@ export class AgentController {
     const persistentSeq =
       typeof event.seq === "number" && Number.isFinite(event.seq) ? event.seq : null;
     if (persistentSeq !== null && persistentSeq <= this.state.cursor) return;
+    this.recordActiveEvent(sessionId, event);
     if (event.type === "model.delta" || event.type === "tool.output.delta") {
       this.hiboAdapter.push(event);
       if (persistentSeq !== null) this.set({ cursor: persistentSeq });
@@ -643,6 +666,164 @@ export class AgentController {
     this.set(patch);
   }
 
+  private cacheCurrentSession(): void {
+    const active = this.state.active;
+    if (active.mode !== "session" || !active.sessionId) return;
+    if (!this.activeSessionCacheable || this.activeSessionEvents.length > MAX_CACHED_EVENTS) {
+      return;
+    }
+    const model = this.timelineStore.getSnapshot().model;
+    if (model.entries.length === 0 && this.activeSessionEvents.length === 0) return;
+    const id = active.sessionId;
+    this.sessionCache.delete(id);
+    this.sessionCache.set(id, {
+      events: [...this.activeSessionEvents],
+      model,
+      cursor: this.state.cursor,
+      oldestCursor: this.oldestCursor,
+      hasMoreHistory: this.state.hasMoreHistory,
+      status: this.state.sessionStatus,
+      activeMeta: this.state.activeMeta,
+      blockedInfo: this.state.blockedInfo,
+    });
+    while (this.sessionCache.size > SESSION_CACHE_MAX) {
+      const oldest = this.sessionCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.sessionCache.delete(oldest);
+    }
+  }
+
+  private recordActiveEvent(sessionId: string, event: TurnEvent): void {
+    if (
+      this.state.active.mode !== "session" ||
+      this.state.active.sessionId !== sessionId ||
+      !this.activeSessionCacheable
+    ) {
+      return;
+    }
+    const seq =
+      typeof event.seq === "number" && Number.isFinite(event.seq)
+        ? event.seq
+        : null;
+    const last = this.activeSessionEvents[this.activeSessionEvents.length - 1];
+    const lastSeq =
+      last && typeof last.seq === "number" && Number.isFinite(last.seq)
+        ? last.seq
+        : null;
+    if (seq !== null && lastSeq !== null && seq <= lastSeq) return;
+    if (this.activeSessionEvents.length >= MAX_CACHED_EVENTS) {
+      this.activeSessionCacheable = false;
+      this.activeSessionEvents = [];
+      return;
+    }
+    this.activeSessionEvents.push(event);
+  }
+
+  private async refreshSelectedSession(
+    id: string,
+    epoch: number,
+    cached: CachedSessionState,
+  ): Promise<void> {
+    try {
+      const [detail, batch] = await Promise.all([
+        this.api.getSession(id),
+        this.api.getEvents(id, { after: cached.cursor }),
+      ]);
+      if (
+        this.disposed ||
+        epoch !== this.contextEpoch ||
+        this.state.active.mode !== "session" ||
+        this.state.active.sessionId !== id
+      ) {
+        return;
+      }
+      const events = batch.events ?? [];
+      if (events.length > 0) {
+        this.hiboAdapter.pushMany(events);
+        this.hiboAdapter.flush();
+        for (const event of events) this.recordActiveEvent(id, event);
+      }
+      const cursor = maxCursor(cached.cursor, batch);
+      let status = detail.status;
+      let blockedInfo = status === "blocked" ? this.latestBlockedInfo() : null;
+      let shouldAutoResume = false;
+      const marker = this.resumedTurns[id];
+      if (marker) {
+        if (!this.markerInvalidatedByEvents(id, events)) {
+          if (status === "blocked") {
+            this.markBlockedTurnRunning(marker.turnId);
+            status = "running";
+            blockedInfo = null;
+            shouldAutoResume = true;
+          } else if (status !== "unknown") {
+            this.clearResumedMarker(id);
+          }
+        }
+      } else if (status === "blocked" && blockedInfo?.retryable !== false) {
+        const blockedTurnId = this.lastBlockedTurnId();
+        this.markBlockedTurnRunning(blockedTurnId);
+        this.setResumedMarker(id, { turnId: blockedTurnId, cursor });
+        status = "running";
+        blockedInfo = null;
+        shouldAutoResume = true;
+      }
+      let sessions = mergeSummaryFromDetail(this.state.sessions, detail);
+      if (status !== detail.status) {
+        sessions = sessions.map((item) =>
+          item.session.id === id ? { ...item, status } : item,
+        );
+      }
+      const selected = sessions.find((item) => item.session.id === id);
+      let seenTurns = this.state.seenTurns;
+      if (selected) {
+        const marked = markSessionSeen(seenTurns, selected);
+        if (marked !== seenTurns) {
+          seenTurns = marked;
+          saveSeenTurns(this.storage, seenTurns);
+        }
+      }
+      const hostUnavailable = detail.status === "unknown";
+      if (hostUnavailable) this.clearConnectionTimer();
+      this.set({
+        active: {
+          mode: "session",
+          sessionId: id,
+          cwd: detail.session.workingDirectory,
+          workspaceId: detail.session.workspaceId,
+        },
+        activeMeta: detail.session,
+        sessionStatus: status,
+        blockedInfo,
+        cursor,
+        sessions,
+        seenTurns,
+        loadingSession: false,
+        loadingOlder: false,
+        historyError: false,
+        hasMoreHistory: cached.hasMoreHistory,
+        hostAvailable: hostUnavailable ? false : this.state.hostAvailable,
+        hostMessage:
+          hostUnavailable && !this.state.hostMessage
+            ? "无法获取会话快照"
+            : this.state.hostMessage,
+        connectionStatus: hostUnavailable ? "disconnected" : this.state.connectionStatus,
+      });
+      this.ensureStream(id, epoch);
+      if (shouldAutoResume) this.scheduleAutoResume(id);
+    } catch (error) {
+      if (
+        this.disposed ||
+        epoch !== this.contextEpoch ||
+        this.state.active.mode !== "session" ||
+        this.state.active.sessionId !== id
+      ) {
+        return;
+      }
+      if (isHostFailure(error)) this.markHostUnavailable(error.message);
+      this.ensureStream(id, epoch);
+    }
+  }
+
   async selectSession(id: string): Promise<void> {
     const summary = this.state.sessions.find((item) => item.session.id === id);
     if (!summary) {
@@ -653,12 +834,49 @@ export class AgentController {
       this.showToast("会话已归档，先取消归档再打开", "info");
       return;
     }
+    this.hiboAdapter.flush();
+    this.cacheCurrentSession();
     this.contextEpoch += 1;
     const epoch = this.contextEpoch;
     this.stopStream();
     this.pendingIdentity = null;
     this.oldestCursor = 0;
     saveActiveSession(this.storage, id);
+    const cached = this.sessionCache.get(id);
+    if (cached) {
+      this.sessionCache.delete(id);
+      this.sessionCache.set(id, cached);
+      this.activeSessionEvents = [...cached.events];
+      this.activeSessionCacheable = cached.events.length <= MAX_CACHED_EVENTS;
+      this.oldestCursor = cached.oldestCursor;
+      this.hiboAdapter.restore(cached.events, cached.model);
+      this.set({
+        active: {
+          mode: "session",
+          sessionId: id,
+          cwd: (cached.activeMeta ?? summary.session).workingDirectory,
+          workspaceId: (cached.activeMeta ?? summary.session).workspaceId,
+        },
+        activeMeta: cached.activeMeta ?? summary.session,
+        sessionStatus:
+          cached.status === "blocked" && this.resumedTurns[id]
+            ? "running"
+            : cached.status,
+        blockedInfo: cached.blockedInfo,
+        cursor: cached.cursor,
+        loadingSession: false,
+        loadingOlder: false,
+        historyError: false,
+        hasMoreHistory: cached.hasMoreHistory,
+        submitting: false,
+        attachments: [],
+        composerText: "",
+      });
+      void this.refreshSelectedSession(id, epoch, cached);
+      return;
+    }
+    this.activeSessionEvents = [];
+    this.activeSessionCacheable = true;
     this.hiboAdapter.reset();
     this.set({
       active: {
@@ -689,6 +907,9 @@ export class AgentController {
       this.hiboAdapter.reset();
       this.hiboAdapter.pushMany(batch.events ?? []);
       this.hiboAdapter.flush();
+      this.activeSessionEvents = [...(batch.events ?? [])];
+      this.activeSessionCacheable =
+        this.activeSessionEvents.length <= MAX_CACHED_EVENTS;
       const cursor = maxCursor(0, batch);
       const firstCursor = firstEventCursor(batch.events ?? []);
       this.oldestCursor = firstCursor ?? 0;
@@ -847,6 +1068,24 @@ export class AgentController {
         this.state.active.sessionId !== sessionId
       ) {
         return;
+      }
+      const olderEvents = page.events ?? [];
+      if (olderEvents.length > 0) {
+        const knownSeqs = new Set(
+          this.activeSessionEvents
+            .map((event) => (typeof event.seq === "number" ? event.seq : null))
+            .filter((seq): seq is number => seq !== null),
+        );
+        const fresh = olderEvents.filter(
+          (event) => typeof event.seq !== "number" || !knownSeqs.has(event.seq),
+        );
+        if (fresh.length > 0) {
+          this.activeSessionEvents = [...fresh, ...this.activeSessionEvents];
+          if (this.activeSessionEvents.length > MAX_CACHED_EVENTS) {
+            this.activeSessionCacheable = false;
+            this.activeSessionEvents = [];
+          }
+        }
       }
       const olderAdapter = createHiboAdapter();
       try {
@@ -1057,6 +1296,7 @@ export class AgentController {
       this.hiboAdapter.clearStreaming();
       this.hiboAdapter.pushMany(batch.events ?? []);
       this.hiboAdapter.flush();
+      for (const event of batch.events ?? []) this.recordActiveEvent(id, event);
       const cursor = maxCursor(this.state.cursor, batch);
       const detail = await this.api.getSession(id);
       if (this.disposed || epoch !== this.contextEpoch) return;
@@ -1495,8 +1735,10 @@ export class AgentController {
       if (this.state.active.mode === "session" && this.state.active.sessionId === id) {
         this.set({ sessions, seenTurns });
         this.startNewDraft(this.defaultCwd(), { focus: false });
+        this.sessionCache.delete(id);
       } else {
         this.set({ sessions, seenTurns });
+        this.sessionCache.delete(id);
       }
       this.showToast("会话已删除", "success");
     } catch (error) {
@@ -1514,6 +1756,7 @@ export class AgentController {
       this.set({ sessions });
       if (archived && this.state.active.mode === "session" && this.state.active.sessionId === id) {
         this.startNewDraft(this.defaultCwd(), { focus: false });
+        this.sessionCache.delete(id);
       }
     } catch (error) {
       this.showToast(errorText(error), "error");
