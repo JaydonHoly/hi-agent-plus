@@ -6,6 +6,60 @@ import { AppError, mapHiboCode, mapHiboError } from "../shared/errors.js";
 import { readSseEvents } from "../shared/sse.js";
 import type { Logger } from "../shared/log.js";
 import type { HipsPaths } from "../shared/paths.js";
+
+function decodeArtifactBytes(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new TextDecoder("gbk").decode(bytes);
+    } catch {
+      return Buffer.from(bytes).toString("utf8");
+    }
+  }
+}
+
+function repairToolPreviewEvent(event: TurnEvent): TurnEvent {
+  if (event.type !== "tool.result" || !event.data) return event;
+  const rawPreview = event.data.preview;
+  if (typeof rawPreview !== "string" || !rawPreview.trim()) return event;
+  let parsed: Record<string, unknown>;
+  try {
+    const value: unknown = JSON.parse(rawPreview);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return event;
+    parsed = value as Record<string, unknown>;
+  } catch {
+    return event;
+  }
+  const output = parsed.output;
+  if (!output || typeof output !== "object" || Array.isArray(output)) return event;
+  const outputRecord = output as Record<string, unknown>;
+  const artifactPath =
+    typeof outputRecord.path === "string" ? outputRecord.path : null;
+  const previewText =
+    typeof outputRecord.preview === "string" ? outputRecord.preview : "";
+  if (!artifactPath || !previewText.includes("\uFFFD")) return event;
+  if (!/[/\\]\.hips[/\\]data[/\\]artifacts[/\\]/i.test(artifactPath)) return event;
+  try {
+    const stat = fs.statSync(artifactPath);
+    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return event;
+    const decoded = decodeArtifactBytes(fs.readFileSync(artifactPath)).slice(
+      0,
+      4096,
+    );
+    if (!decoded || decoded === previewText) return event;
+    const next = {
+      ...parsed,
+      output: { ...outputRecord, preview: decoded },
+    };
+    return {
+      ...event,
+      data: { ...event.data, preview: JSON.stringify(next) },
+    };
+  } catch {
+    return event;
+  }
+}
 import {
   DEFAULT_WORKSPACE_ID,
   SERVICE_PROTOCOL,
@@ -668,7 +722,7 @@ export class AgentService {
         ? (payload as { events?: unknown }).events
         : undefined;
     if (!Array.isArray(events)) throw AppError.internal("hibo 事件响应缺少 events");
-    return events as TurnEvent[];
+    return (events as TurnEvent[]).map(repairToolPreviewEvent);
   }
 
   async openEventStream(
@@ -703,7 +757,9 @@ export class AgentService {
     const body = response.body;
     return (async function* () {
       try {
-        for await (const event of readSseEvents(body)) yield event;
+        for await (const event of readSseEvents(body)) {
+          yield repairToolPreviewEvent(event);
+        }
       } catch (error) {
         if (combined.aborted) return;
         throw mapHiboError(error);
