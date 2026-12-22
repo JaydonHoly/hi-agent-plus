@@ -19,46 +19,158 @@ function decodeArtifactBytes(bytes: Uint8Array): string {
   }
 }
 
+function extractRawJsonString(raw: string, key: string): string | undefined {
+  const marker = new RegExp(`"${key}"\\s*:\\s*"`).exec(raw);
+  if (!marker) return undefined;
+  let index = marker.index + marker[0].length;
+  let value = "";
+  while (index < raw.length) {
+    const char = raw[index];
+    if (char === '"') return value;
+    if (char === "\\") {
+      const next = raw[index + 1];
+      if (next === undefined) break;
+      switch (next) {
+        case "n":
+          value += "\n";
+          index += 2;
+          break;
+        case "r":
+          value += "\r";
+          index += 2;
+          break;
+        case "t":
+          value += "\t";
+          index += 2;
+          break;
+        case "b":
+          value += "\b";
+          index += 2;
+          break;
+        case "f":
+          value += "\f";
+          index += 2;
+          break;
+        case "u": {
+          const hex = raw.slice(index + 2, index + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            value += String.fromCharCode(parseInt(hex, 16));
+            index += 6;
+          } else {
+            index = raw.length;
+          }
+          break;
+        }
+        default:
+          value += next;
+          index += 2;
+      }
+      continue;
+    }
+    value += char;
+    index += 1;
+  }
+  return value;
+}
+
+function extractRawJsonNumber(
+  raw: string,
+  ...keys: string[]
+): number | undefined {
+  for (const key of keys) {
+    const match = new RegExp(`"${key}"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`).exec(raw);
+    if (match?.[1]) {
+      const value = Number(match[1]);
+      if (Number.isFinite(value)) return value;
+    }
+  }
+  return undefined;
+}
+
+function extractRawJsonBoolean(raw: string, key: string): boolean | undefined {
+  const match = new RegExp(`"${key}"\\s*:\\s*(true|false)`).exec(raw);
+  return match ? match[1] === "true" : undefined;
+}
+
 function repairToolPreviewEvent(event: TurnEvent): TurnEvent {
   if (event.type !== "tool.result" || !event.data) return event;
   const rawPreview = event.data.preview;
   if (typeof rawPreview !== "string" || !rawPreview.trim()) return event;
-  let parsed: Record<string, unknown>;
+  let parsed: Record<string, unknown> | null = null;
   try {
     const value: unknown = JSON.parse(rawPreview);
-    if (!value || typeof value !== "object" || Array.isArray(value)) return event;
-    parsed = value as Record<string, unknown>;
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      parsed = value as Record<string, unknown>;
+    }
   } catch {
-    return event;
+    parsed = null;
   }
-  const output = parsed.output;
-  if (!output || typeof output !== "object" || Array.isArray(output)) return event;
-  const outputRecord = output as Record<string, unknown>;
+  const rawOutput =
+    parsed?.output && typeof parsed.output === "object" && !Array.isArray(parsed.output)
+      ? (parsed.output as Record<string, unknown>)
+      : null;
+  const looksLikeEnvelope =
+    rawOutput !== null ||
+    (/"output"\s*:/.test(rawPreview) &&
+      /"(?:exit_code|exitCode|duration_ms|durationMs|status)"/.test(rawPreview));
+  if (!looksLikeEnvelope) return event;
   const artifactPath =
-    typeof outputRecord.path === "string" ? outputRecord.path : null;
-  const previewText =
-    typeof outputRecord.preview === "string" ? outputRecord.preview : "";
-  if (!artifactPath || !previewText.includes("\uFFFD")) return event;
+    typeof rawOutput?.path === "string"
+      ? rawOutput.path
+      : extractRawJsonString(rawPreview, "path");
+  if (!artifactPath) return event;
   if (!/[/\\]\.hips[/\\]data[/\\]artifacts[/\\]/i.test(artifactPath)) return event;
+
+  let statSize: number | undefined;
+  let decoded: string | undefined;
   try {
     const stat = fs.statSync(artifactPath);
-    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return event;
-    const decoded = decodeArtifactBytes(fs.readFileSync(artifactPath)).slice(
-      0,
-      4096,
-    );
-    if (!decoded || decoded === previewText) return event;
-    const next = {
-      ...parsed,
-      output: { ...outputRecord, preview: decoded },
-    };
-    return {
-      ...event,
-      data: { ...event.data, preview: JSON.stringify(next) },
-    };
+    if (stat.isFile() && stat.size <= 2 * 1024 * 1024) {
+      statSize = stat.size;
+      decoded = decodeArtifactBytes(fs.readFileSync(artifactPath));
+    }
   } catch {
-    return event;
+    decoded = undefined;
   }
+
+  const fallbackPreview =
+    decoded ??
+    (typeof rawOutput?.preview === "string"
+      ? rawOutput.preview
+      : extractRawJsonString(rawPreview, "preview") ?? "");
+  if (!parsed && decoded === undefined && !fallbackPreview) return event;
+  const truncated =
+    (typeof rawOutput?.truncated === "boolean"
+      ? rawOutput.truncated
+      : extractRawJsonBoolean(rawPreview, "truncated")) === true ||
+    (decoded !== undefined && decoded.length > 8192);
+  const next: Record<string, unknown> = {
+    ...(parsed ?? {}),
+    duration_ms:
+      parsed?.duration_ms ??
+      extractRawJsonNumber(rawPreview, "duration_ms", "durationMs"),
+    exit_code:
+      parsed?.exit_code ??
+      extractRawJsonNumber(rawPreview, "exit_code", "exitCode"),
+    output: {
+      ...(rawOutput ?? {}),
+      bytes:
+        (typeof rawOutput?.bytes === "number" ? rawOutput.bytes : undefined) ??
+        statSize ??
+        Buffer.byteLength(fallbackPreview),
+      path: artifactPath,
+      preview: fallbackPreview.slice(0, 8192),
+      truncated,
+    },
+    status:
+      parsed?.status ??
+      extractRawJsonString(rawPreview, "status") ??
+      "exited",
+  };
+  return {
+    ...event,
+    data: { ...event.data, preview: JSON.stringify(next) },
+  };
 }
 import {
   DEFAULT_WORKSPACE_ID,
