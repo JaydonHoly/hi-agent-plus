@@ -16,8 +16,8 @@ body {
   font-weight: 400;
   line-height: 1.55;
   font-synthesis: none;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: auto;
+  text-rendering: auto;
   overflow: hidden;
 }
 
