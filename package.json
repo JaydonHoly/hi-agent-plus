@@ -22,7 +22,7 @@
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "cn": "^0.5.2",
-    "hibo": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo/-/hibo-0.3.0.tgz",
+    "hibo": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo/-/hibo-0.4.2.tgz",
     "hibo-dialogue-ui": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-dialogue-ui/-/hibo-dialogue-ui-2.12.1.tgz",
     "lucide-react": "^1.94.0",
     "nanoid": "^6.0.2",
@@ -33,12 +33,12 @@
     "tw-animate-css": "^1.5.0"
   },
   "optionalDependencies": {
-    "hibo-linux-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-linux-x64/-/hibo-linux-x64-0.3.0.tgz",
-    "hibo-win32-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-win32-x64/-/hibo-win32-x64-0.3.0.tgz"
+    "hibo-linux-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-linux-x64/-/hibo-linux-x64-0.4.2.tgz",
+    "hibo-win32-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-win32-x64/-/hibo-win32-x64-0.4.2.tgz"
   },
   "overrides": {
-    "hibo-linux-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-linux-x64/-/hibo-linux-x64-0.3.0.tgz",
-    "hibo-win32-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-win32-x64/-/hibo-win32-x64-0.3.0.tgz"
+    "hibo-linux-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-linux-x64/-/hibo-linux-x64-0.4.2.tgz",
+    "hibo-win32-x64": "https://nexus.bjgongruan.com/repository/npm-hosted/hibo-win32-x64/-/hibo-win32-x64-0.4.2.tgz"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

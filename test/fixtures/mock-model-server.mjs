@@ -229,6 +229,24 @@ export async function startMockModelServer() {
         return;
       }
 
+      if (userText.includes("SHELL_DELTA")) {
+        if (toolMessages.length === 0) {
+          const filler = "x".repeat(600);
+          const command =
+            process.platform === "win32"
+              ? `echo delta-one & ping -n 2 127.0.0.1 >nul & echo delta-two & echo ${filler}`
+              : `echo delta-one; sleep 1; echo delta-two; echo ${filler}`;
+          streamToolCall(res, {
+            id: "call_shell_delta_1",
+            name: "shell",
+            args: { command },
+          });
+          return;
+        }
+        await streamText(res, "已完成。");
+        return;
+      }
+
       if (userText.includes("什么颜色") || userText.includes("颜色是什么")) {
         const answer = allText.includes("蓝色") ? "你最喜欢的颜色是蓝色。" : "我还不知道你喜欢的颜色。";
         await streamText(res, answer);

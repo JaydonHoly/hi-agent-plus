@@ -6,7 +6,7 @@
 
 运行依赖：
 
-- `hibo@0.3.0`：本地 Agent Host 与 Node.js SDK。
+- `hibo@0.4.2`：本地 Agent Host 与 Node.js SDK。工具输出预览与 `tool.output.delta` 的平台解码由 hibo Host 完成，应用原样转发。
 - `hibo-dialogue-ui@0.1.0`：对话时间轴 React UI SDK。事件投影使用 `createTranscript` / `applyTranscriptEvent` / `createTranscriptBatcher`，界面使用 `Conversation` 组件与 `hibo-dialogue-ui/style.css`。
 - Node.js 22.18 及以上。
 - Windows x64 或 Linux x64。
@@ -190,7 +190,7 @@ flowchart TD
 
 Web 数据流不变量：
 
-- 会话、Turn、消息、工具过程、阻塞与 Host 状态的唯一来源是本地服务和 hibo。前端不持久化这些数据副本。打开会话时先读取会话详情和 `events?limit=60` 最新一页，再从页尾事件序号继续 SSE；用户滚动到顶部时用 `events?limit=60&before=<最旧事件序号>` 增量加载更早一页并保持滚动位置；内容不足一屏时自动继续加载。断线后仍用 `events(after seq)` 续传。hibo@0.3.0 事件接口只支持 `after` 序号且快照不含 `next_seq`；服务在内存中按会话有界缓存公共事件，用 `after` 增量刷新并按页边界过滤；超过上限时淘汰最旧会话或最旧事件，`before` 超出缓存覆盖范围时重新从 Host 读取。浏览器始终只收到一页。
+- 会话、Turn、消息、工具过程、阻塞与 Host 状态的唯一来源是本地服务和 hibo。前端不持久化这些数据副本。打开会话时先读取会话详情和 `events?limit=60` 最新一页，再从页尾事件序号继续 SSE；用户滚动到顶部时用 `events?limit=60&before=<最旧事件序号>` 增量加载更早一页并保持滚动位置；内容不足一屏时自动继续加载。断线后仍用 `events(after seq)` 续传。hibo@0.4.2 事件接口只支持 `after` 序号且快照不含 `next_seq`；服务在内存中按会话有界缓存公共事件，用 `after` 增量刷新并按页边界过滤；超过上限时淘汰最旧会话或最旧事件，`before` 超出缓存覆盖范围时重新从 Host 读取。浏览器始终只收到一页。
 - 历史分页页首对齐到 `message.accepted` 或 `turn.started` 边界。分页响应 `nextCursor` 是页尾事件序号（字符串），不是会话最新序号。单页不足以覆盖完整 Turn 时按完整 Turn 返回。
 - 对话时间轴使用 `hibo-dialogue-ui@0.1.0`：宿主把 hibo 事件原样交给 `createTranscript` 生成的 transcript，并用 `applyTranscriptEvent` 投影 `message.accepted`、`turn.started`、`model.delta`、`model.committed`、`tool.call`、`tool.output.delta`、`tool.result`、`turn.blocked`、`turn.ended`。`Conversation` 接收 `contextKey`、`title`、`status`、`transcript`、`transcriptVersion`、`loading`、`loadingOlder`、`historyError`、`hasMoreHistory`、`blockedInfo`、`onCancel`、`onResume`、`onLoadOlder`、`onOpenAttachment` 与 `loadAttachment`，负责滚动、历史分页触发与状态横幅。样式从 `hibo-dialogue-ui/style.css` 引入；宿主保留自有输入区（Tailwind CSS v4 与 shadcn CSS 变量）。用户消息与已发送附件由 SDK `UserMessage` 渲染；图片附件通过只读接口取 blob 并生成对象 URL，点击显示放大层；非图片附件点击调用系统默认程序打开。发送前的附件草稿与上传仍由 `Composer` 和 `AgentController` 管理。
 - 高频 `model.delta` 与 `tool.output.delta` 进入 `createTranscriptBatcher`，按动画帧合并后更新 `transcriptVersion`。其它持久事件到达前先 flush 批次，保持事件顺序；SSE 重连 resync 前先 flush 再清理未冻结流式状态；切换会话或替换 transcript 时释放旧批处理器。
@@ -241,12 +241,12 @@ Web 数据流不变量：
   - 若发现文件中的 `home` 与当前 home 相同且端口 `/health` 返回成功，终止发现文件记录的 pid 并等待其退出，再删除 `api.json`。
   - 若发现文件中的 `home` 与当前 home 不同且端口 `/health` 返回成功，拒绝启动并保留发现文件。
 - `HostManager` 按 `HIBO_BINARY`、平台包（`hibo-<platform>-<arch>/package.json` 同目录 `bin/hibo`）和 PATH 的顺序定位二进制。启动参数为 `--home <home> --workspace <workspace>`。
-- 等待 `api.json` 出现，并验证 Host 的 `/health` 返回成功。超时则终止子进程并报错。hibo@0.3.0 的发现文件不含 token，Host 也没有身份查询端点；存活判定只能使用 `/health` 成功与发现文件 `home`。服务被强杀后若旧 pid 被复用且旧端口被其他返回 `/health` 的服务占用，清理残留发现文件时可能终止该 pid；当前不增加平台相关进程校验。
+- 等待 `api.json` 出现，并验证 Host 的 `/health` 返回成功。超时则终止子进程并报错。hibo@0.4.2 的发现文件不含 token，Host 也没有身份查询端点；存活判定只能使用 `/health` 成功与发现文件 `home`。服务被强杀后若旧 pid 被复用且旧端口被其他返回 `/health` 的服务占用，清理残留发现文件时可能终止该 pid；当前不增加平台相关进程校验。
 - 子进程 stderr 逐行写入 `logs/app.log`。Host 子进程环境设置 `HIPS_HOME=<home>`，使 hibo Agent 通过 shell 调用 `hips` CLI 时操作同一个数据目录。
 - 每次成功启动生成一代 Host。`HostManager` 持有当前 `AgentClient` 和该代的 `AbortController`。
 - Host 退出或重启时，中止该代 signal。`AgentService` 的长连接事件流随之中止。客户端按现有事件序号重连，不会持旧连接重试。
 - 事件流由 `agent-service.ts` 直接读取 hibo Host 的 SSE 接口（`/sessions/{id}/events?after=<seq>`，Turn 过滤使用 `turn_id` 查询参数）。它不使用 `hibo` SDK 的 `Session.events()`。原因见 [防御规则](specs/defensive-patterns.md)。
-- `HostManager.restart()` 串行执行停止与启动。HTTP 层在重启前通过 `AgentService` 查询是否存在运行中 Turn 或阻塞。存在时返回 `409 busy`。hibo@0.3.0 快照不暴露待处理输入；消息已接受但 Turn 尚未启动的极短窗口不计为忙。
+- `HostManager.restart()` 串行执行停止与启动。HTTP 层在重启前通过 `AgentService` 查询是否存在运行中 Turn 或阻塞。存在时返回 `409 busy`。hibo@0.4.2 快照不暴露待处理输入；消息已接受但 Turn 尚未启动的极短窗口不计为忙。
 - 正常停止：中止当前代 signal，终止子进程并等待退出，删除本 home 的 `api.json`，清空当前客户端。
 
 ## 7. 会话生命周期

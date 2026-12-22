@@ -6,7 +6,7 @@
 
 ## 2. hibo SDK 事件流与中止信号
 
-**适用条件**：使用 `hibo@0.3.0` 的 `Session.events({ signal })` 或类似异步生成器流式读取事件，并在消费方挂起或等待时中止 `AbortSignal`。
+**适用条件**：使用 `hibo@0.4.2` 的 `Session.events({ signal })` 或类似异步生成器流式读取事件，并在消费方挂起或等待时中止 `AbortSignal`。
 
 **约束**：
 

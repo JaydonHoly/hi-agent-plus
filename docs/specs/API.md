@@ -278,7 +278,7 @@ Host 不可用时 `host` 为：
 - `blocked`：存在可恢复阻塞。
 - `unknown`：hibo Host 不可用，无法查询快照。
 
-hibo@0.3.0 的会话快照不暴露待处理输入；消息已接受但 Turn 尚未启动的极短窗口按快照状态处理。
+hibo@0.4.2 的会话快照不暴露待处理输入；消息已接受但 Turn 尚未启动的极短窗口按快照状态处理。
 
 按 `updatedAt` 降序。损坏的元数据文件记录日志并跳过。
 
@@ -335,7 +335,7 @@ hibo@0.3.0 的会话快照不暴露待处理输入；消息已接受但 Turn 尚
 }
 ```
 
-`snapshot` 是 hibo@0.3.0 的 `SessionSnapshot` 原样对象：
+`snapshot` 是 hibo@0.4.2 的 `SessionSnapshot` 原样对象：
 
 ```json
 {
@@ -427,7 +427,7 @@ hibo@0.3.0 的会话快照不暴露待处理输入；消息已接受但 Turn 尚
 
 按 `Accept` 选择表示：
 
-- `Accept: text/event-stream`：返回 SSE。连接建立后发送持久事件回放，再追加实时事件与模型增量。每 15 秒发送 `: ping` 注释。Host 重启、服务停止或客户端断开时连接关闭。
+- `Accept: text/event-stream`：返回 SSE。连接建立后发送持久事件回放，再追加实时事件（模型增量与工具输出增量）。每 15 秒发送 `: ping` 注释。Host 重启、服务停止或客户端断开时连接关闭。
 - 其他 `Accept`：返回 JSON：
 
 ```json
@@ -454,7 +454,7 @@ data: {"seq":1,"type":"...","ts":"...","turn_id":"...","data":{}}
 
 ```
 
-事件信封沿用 hibo@0.3.0 公共事件。`model.delta` 的 `seq` 为 `null`，不持久化，不重放。`turn.ended` 的 `data` 直接包含 `status`、`text`、`usage` 以及可选的 `reason`、`code`、`message`。
+事件信封沿用 hibo@0.4.2 公共事件。`model.delta` 与 `tool.output.delta` 为实时增量：`seq` 为 `null`，不持久化、不重放，也不出现在历史分页 JSON 中。`tool.output.delta` 的 `data` 包含 `turn_id`、`step`、`call_id`、`stream`（`stdout` 或 `stderr`）与 `text`；客户端按 `turn_id`、`step`、`call_id`、`stream` 归属，并按到达顺序拼接 `text`。同一 `call_id` 的增量先于其 `tool.result`，`tool.result` 之后不再发送该调用的增量。`tool.result` 的 `data.preview` 由 hibo Host 完成平台解码，服务原样转发。`turn.ended` 的 `data` 直接包含 `status`、`text`、`usage` 以及可选的 `reason`、`code`、`message`。
 
 ### `GET /v2/attachments/content`
 

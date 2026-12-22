@@ -416,6 +416,60 @@ function rawOversizedPost(baseUrl, route, headers, declaredLength) {
   });
 }
 
+test("SSE forwards tool.output.delta and complete tool result preview", async () => {
+  const session = await createSession({ title: "工具增量" });
+  const controller = new AbortController();
+  const response = await fetch(`${baseUrl}/v2/sessions/${session.id}/events?after=0`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+    signal: controller.signal,
+  });
+  assert.equal(response.status, 200);
+  const events = [];
+  const consuming = (async () => {
+    for await (const event of readSseEvents(response.body)) {
+      events.push(event);
+      if (event.type === "turn.ended") {
+        controller.abort();
+        break;
+      }
+    }
+  })();
+  const submitted = await apiRequest(
+    baseUrl,
+    token,
+    "POST",
+    `/v2/sessions/${session.id}/messages`,
+    {
+      clientId: "shell-delta-1",
+      text: "SHELL_DELTA",
+      delivery: "steer",
+    },
+  );
+  assert.equal(submitted.status, 202);
+  await consuming;
+  const deltaIndex = events.findIndex((event) => event.type === "tool.output.delta");
+  assert.ok(
+    deltaIndex >= 0,
+    `tool.output.delta missing: ${JSON.stringify(events.map((event) => event.type))}`,
+  );
+  const resultIndex = events.findIndex((event) => event.type === "tool.result");
+  assert.ok(resultIndex > deltaIndex, "tool.output.delta must precede tool.result");
+  for (const delta of events.filter((event) => event.type === "tool.output.delta")) {
+    assert.equal(delta.seq, null);
+    assert.equal(delta.turn_id, delta.data.turn_id);
+    assert.equal(typeof delta.data.step, "number");
+    assert.equal(delta.data.call_id, "call_shell_delta_1");
+    assert.ok(delta.data.stream === "stdout" || delta.data.stream === "stderr");
+    assert.equal(typeof delta.data.text, "string");
+  }
+  const result = events[resultIndex];
+  const preview = JSON.parse(result.data.preview);
+  assert.match(preview.output.preview, /delta-one/);
+  assert.match(preview.output.preview, /delta-two/);
+  assert.match(preview.output.preview, /x{600}/);
+  await apiRequest(baseUrl, token, "DELETE", `/v2/sessions/${session.id}`);
+});
+
 test("request body limits return 413 payload_too_large", async () => {
   const tooLargeJson = await fetch(`${baseUrl}/v2/sessions`, {
     method: "POST",
