@@ -162,6 +162,58 @@ function launchDetached(
   });
 }
 
+function launchAndWait(
+  command: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(command, args, {
+        env: { ...process.env, ...env },
+        stdio: ["ignore", "ignore", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      reject(
+        AppError.internal(
+          `打开文件失败: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+      return;
+    }
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr += String(chunk);
+      if (stderr.length > 2000) stderr = stderr.slice(-2000);
+    });
+    const timer = setTimeout(() => {
+      child.unref();
+      resolve();
+    }, 10000);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(AppError.internal(`打开文件失败: ${error.message}`));
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const detail = stderr.trim();
+      reject(
+        AppError.internal(
+          detail
+            ? `打开文件失败: ${detail.slice(0, 300)}`
+            : `打开文件失败（退出码 ${code ?? "unknown"}）`,
+        ),
+      );
+    });
+  });
+}
+
 export async function openSessionFileWithSystemProgram(
   workspaceDirectory: string,
   filePath: string,
@@ -180,13 +232,13 @@ export async function openSessionFileWithSystemProgram(
       ]);
       return;
     }
-    await launchDetached(
+    await launchAndWait(
       "powershell.exe",
       [
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "Start-Process -FilePath $env:HIPS_OPEN_PATH",
+        "Start-Process -FilePath $env:HIPS_OPEN_PATH -ErrorAction Stop",
       ],
       { HIPS_OPEN_PATH: resolved },
     );
