@@ -195,6 +195,7 @@ export class AgentController {
   private disposed = false;
   private readonly timelineStore: TimelineStore;
   private readonly hiboAdapter: HiboAdapter;
+  private readonly deliverableIconCache = new Map<string, Promise<string | null>>();
   private visibilityHandler = (): void => {
     if (document.hidden) return;
     void this.refreshInfo();
@@ -1166,6 +1167,20 @@ export class AgentController {
 
   showFileLinkError(href: string): void {
     this.showToast(`无法打开文件链接：${href}`, "error");
+  }
+
+  resolveDeliverableIcon(filePath: string): Promise<string | null> {
+    const sessionId = this.activeSessionId();
+    if (!sessionId || !filePath.trim()) return Promise.resolve(null);
+    const key = `${sessionId}\n${filePath}`;
+    const cached = this.deliverableIconCache.get(key);
+    if (cached) return cached;
+    const pending = this.api
+      .getSessionFileIcon(sessionId, filePath)
+      .then((result) => result.icon ?? null)
+      .catch(() => null);
+    this.deliverableIconCache.set(key, pending);
+    return pending;
   }
 
   async openDeliverableWithDefaultApp(filePath: string): Promise<void> {

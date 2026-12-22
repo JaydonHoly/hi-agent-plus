@@ -213,11 +213,13 @@ import {
   buildPreviewInfo,
   openSessionFileWithSystemProgram,
   readSessionFile,
+  resolveSessionFilePath,
   verifyPreviewTicket,
   type PreviewFileContent,
   type PreviewFileInfo,
   type SessionFileOpenMode,
 } from "./preview-files.js";
+import { resolveSystemFileIcon } from "./file-icons.js";
 import type { CreateSessionInput, SessionMetaStore } from "./session-meta.js";
 import type {
   CreateWorkspaceInput,
@@ -914,6 +916,16 @@ export class AgentService {
   ): Promise<void> {
     const meta = this.store.require(sessionId);
     await openSessionFileWithSystemProgram(meta.workingDirectory, filePath, mode);
+  }
+
+  async getSessionFileIcon(
+    sessionId: string,
+    filePath: string,
+  ): Promise<{ icon: string | null; appName?: string }> {
+    const meta = this.store.require(sessionId);
+    const { resolved } = resolveSessionFilePath(meta.workingDirectory, filePath);
+    const result = await resolveSystemFileIcon(resolved);
+    return result ? { icon: result.icon } : { icon: null };
   }
 
   async hasActiveTurns(): Promise<boolean> {

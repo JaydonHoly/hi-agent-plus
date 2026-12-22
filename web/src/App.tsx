@@ -233,6 +233,8 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
         controller.resolveDeliverableUrl(filePath),
       resolveFileLink: (href: string) => controller.resolveFileLink(href),
       fileLinkError: (href: string) => controller.showFileLinkError(href),
+      resolveDeliverableIcon: (filePath: string) =>
+        controller.resolveDeliverableIcon(filePath),
       openDeliverableWithDefaultApp: (filePath: string) =>
         controller.openDeliverableWithDefaultApp(filePath),
       revealDeliverable: (filePath: string) => controller.revealDeliverable(filePath),
@@ -319,6 +321,9 @@ export function App({ boot }: { boot: BootInfo | null | undefined }) {
               item.path
                 ? actions.downloadDeliverable(item.path, item.name)
                 : undefined
+            }
+            resolveDeliverableAppIcon={(item) =>
+              item.path ? actions.resolveDeliverableIcon(item.path) : null
             }
             deliverableActions={[
               {

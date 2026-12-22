@@ -117,6 +117,10 @@ export interface HipsApi {
     path: string,
     mode?: SessionFileOpenMode,
   ): Promise<void>;
+  getSessionFileIcon(
+    sessionId: string,
+    path: string,
+  ): Promise<{ icon: string | null; appName?: string }>;
   getModelConfig(): Promise<ModelConfigView>;
   listSkills(): Promise<SkillSummary[]>;
   updateModelConfig(input: UpdateModelConfigRequest): Promise<UpdateModelConfigResponse>;
@@ -352,6 +356,13 @@ export function createApi(options: { token: string; baseUrl?: string }): HipsApi
         "POST",
         `/v2/sessions/${encodeURIComponent(sessionId)}/files/open`,
         { body: { path, mode } },
+      );
+    },
+    async getSessionFileIcon(sessionId, path) {
+      return request<{ icon: string | null; appName?: string }>(
+        "POST",
+        `/v2/sessions/${encodeURIComponent(sessionId)}/files/icon`,
+        { body: { path } },
       );
     },
     async getModelConfig() {

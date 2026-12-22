@@ -796,6 +796,16 @@ async function handleRequest(
       sendJson(res, 200, { opened: true });
       return;
     }
+    if (segments.length === 5 && segments[3] === "files" && segments[4] === "icon") {
+      if (method !== "POST") throw AppError.methodNotAllowed("只支持 POST");
+      const body = await parseJsonObject(req);
+      rejectUnknownKeys(body, ["path"]);
+      if (typeof body.path !== "string" || !body.path.trim()) {
+        throw AppError.invalidRequest("path 必须是非空字符串");
+      }
+      sendJson(res, 200, await options.agentService.getSessionFileIcon(id, body.path));
+      return;
+    }
   }
 
   throw AppError.notFound("路由不存在");
